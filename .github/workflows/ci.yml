@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust and Clippy
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Test
+        run: cargo +1.100.1 test --locked
+      - name: Clippy
+        run: cargo +1.100.1 clippy --locked --all-targets

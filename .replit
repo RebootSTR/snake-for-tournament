@@ -1,0 +1,14 @@
+entrypoint = "src/main.rs"
+run = "rustup toolchain install 1.100.1 --profile minimal && PORT=8000 rustup run 1.100.1 cargo run --locked --bin snake-battle"
+
+[nix]
+packages = ["gcc", "rustup"]
+
+[deployment]
+deploymentTarget = "vm"
+build = "rustup toolchain install 1.100.1 --profile minimal && rustup run 1.100.1 cargo build --release --locked --bin snake-battle"
+run = ["env", "PORT=8000", "./target/release/snake-battle"]
+
+[[ports]]
+localPort = 8000
+externalPort = 80

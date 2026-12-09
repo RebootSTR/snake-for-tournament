@@ -1,0 +1,48 @@
+//! Запуск сервера.
+//!
+//! Все настройки бота — в `settings.toml` (см. `snake_battle::settings`). Переменные окружения:
+//! - `PORT` — порт (по умолчанию 8000);
+//! - `RUST_LOG` — уровень логов (`info` по умолчанию, `debug` покажет каждый ход);
+//! - `SNAKE_SETTINGS` — другой файл настроек вместо `settings.toml`;
+//! - `SNAKE_SET="раздел.имя=значение; …"` — переопределить отдельные настройки;
+//! - `SNAKE_STRATEGIES`, `SNAKE_TEAM`, `SNAKE_FORECAST` — короткие переопределения
+//!   `strategies.enabled`, `team.names` и `forecast` (их используют скрипты).
+
+use std::io::IsTerminal;
+
+use snake_battle::server::{AppState, router};
+use snake_battle::settings;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() {
+    // Цветные коды — только в терминале: в файле логов они мешают читать.
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_ansi(std::io::stdout().is_terminal())
+        .init();
+
+    let port: u16 = match std::env::var("PORT") {
+        Ok(p) => p
+            .parse()
+            .unwrap_or_else(|_| fail(&format!("PORT={p:?} — не число"))),
+        Err(_) => 8000,
+    };
+    let (settings, source) = settings::load_from_env().unwrap_or_else(|e| fail(&e));
+    let summary = serde_json::to_string(&settings).unwrap_or_default();
+    let state = AppState::new(settings).unwrap_or_else(|e| fail(&e));
+
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+        .await
+        .unwrap_or_else(|e| fail(&format!("не удалось занять порт {port}: {e}")));
+    tracing::info!(port, settings = %source, "сервер запущен");
+    tracing::info!("настройки: {summary}");
+    axum::serve(listener, router(state))
+        .await
+        .unwrap_or_else(|e| fail(&format!("сервер упал: {e}")));
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("ошибка: {msg}");
+    std::process::exit(2);
+}

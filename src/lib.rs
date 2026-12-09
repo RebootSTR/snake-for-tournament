@@ -1,0 +1,25 @@
+//! Бот для Battlesnake.
+//!
+//! - `api` — типы запросов и ответов;
+//! - `geometry`, `grid` — поле, направления, расстояния и заливка;
+//! - `context` — оценка обстановки за ход (безопасность ходов, простор, расстояния);
+//! - `strategy` — стратегии, каждая со своей проверкой (`check.rs`) и ходом (`play.rs`);
+//! - `brain` — выбор стратегии и хода;
+//! - `predict` — прогноз ходов других змеек по их прошлым ходам;
+//! - `team` — имена змеек нашей команды (напарников не трогаем, пока на поле есть враги);
+//! - `server` — HTTP-эндпоинты;
+//! - `settings` — все настройки, которые можно крутить (`settings.toml`).
+
+pub mod api;
+pub mod brain;
+pub mod context;
+pub mod geometry;
+pub mod grid;
+pub mod predict;
+pub mod server;
+pub mod settings;
+pub mod strategy;
+pub mod team;
+
+#[cfg(test)]
+mod testkit;

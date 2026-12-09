@@ -1,0 +1,495 @@
+//! Все настройки бота, которые можно крутить.
+//!
+//! Текущие значения с пояснениями — в `settings.toml` в корне репозитория. Здесь — значения
+//! по умолчанию (если какой-то настройки в файле нет), загрузка и проверка.
+//!
+//! Откуда берутся значения, каждое следующее важнее предыдущего:
+//! 1. значения по умолчанию (`Settings::default`);
+//! 2. файл `settings.toml` из папки запуска или файл из `SNAKE_SETTINGS`;
+//! 3. короткие переменные `SNAKE_STRATEGIES`, `SNAKE_TEAM`, `SNAKE_FORECAST`;
+//! 4. `SNAKE_SET="раздел.имя=значение; …"` — для экспериментов.
+
+use std::sync::LazyLock;
+
+use serde::{Deserialize, Serialize};
+use toml::{Table, Value};
+
+use crate::strategy::{self, priority};
+
+/// Файл настроек по умолчанию (в папке, из которой запущен бот).
+pub const DEFAULT_FILE: &str = "settings.toml";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub strategies: StrategiesSettings,
+    pub team: TeamSettings,
+    pub time: TimeSettings,
+    pub eat: EatSettings,
+    pub hunt: HuntSettings,
+    pub survive: SurviveSettings,
+    pub forecast: ForecastSettings,
+    pub predict: PredictSettings,
+    pub appearance: AppearanceSettings,
+    pub record: RecordSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StrategiesSettings {
+    /// Включённые стратегии.
+    pub enabled: Vec<String>,
+}
+
+impl Default for StrategiesSettings {
+    fn default() -> Self {
+        Self {
+            enabled: strategy::registry()
+                .iter()
+                .map(|s| s.name().to_string())
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TeamSettings {
+    /// Имена змеек нашей команды на Arena.
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TimeSettings {
+    /// Доля `game.timeout`, которую можно тратить на расчёт, в процентах.
+    pub budget_percent: u64,
+    /// Через сколько минут забыть игру, если `/end` не пришёл.
+    pub game_memory_minutes: u64,
+}
+
+impl Default for TimeSettings {
+    fn default() -> Self {
+        Self {
+            budget_percent: 70,
+            game_memory_minutes: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EatSettings {
+    /// Запас здоровья сверх расстояния до ближайшей еды: меньше — голод.
+    pub health_margin: i32,
+    /// На сколько хотим быть длиннее самого длинного соперника.
+    pub length_lead: usize,
+    /// Приоритет при голоде.
+    pub priority_hungry: u32,
+    /// Приоритет, когда хотим расти.
+    pub priority_grow: u32,
+    /// Прогноз по еде: соперник, который приближается к еде с меньшей вероятностью, уходит от неё.
+    pub rival_heading_min: f64,
+}
+
+impl Default for EatSettings {
+    fn default() -> Self {
+        Self {
+            health_margin: 10,
+            length_lead: 2,
+            priority_hungry: priority::URGENT,
+            priority_grow: priority::NORMAL,
+            rival_heading_min: 0.1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HuntSettings {
+    /// Ниже этого здоровья не охотимся.
+    pub min_health: i32,
+    pub priority: u32,
+}
+
+impl Default for HuntSettings {
+    fn default() -> Self {
+        Self {
+            min_health: 30,
+            priority: priority::LOW,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurviveSettings {
+    pub priority: u32,
+}
+
+impl Default for SurviveSettings {
+    fn default() -> Self {
+        Self {
+            priority: priority::FALLBACK,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ForecastSettings {
+    /// Гонка за едой учитывает прогноз.
+    pub food: bool,
+    /// Опасность столкновения голов учитывает прогноз.
+    pub heads: bool,
+    /// Для `heads`: змейка с меньшей вероятностью пойти в клетку не считается угрозой.
+    pub head_risk_ignore: f64,
+}
+
+impl Default for ForecastSettings {
+    fn default() -> Self {
+        Self {
+            food: true,
+            heads: false,
+            head_risk_ignore: 0.02,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PredictSettings {
+    /// Погрешность моделей при обучении весов.
+    pub epsilon: f64,
+    /// Забывание весов моделей за ход.
+    pub forget: f64,
+    /// Нижняя граница вероятности хода при обучении.
+    pub min_prob: f64,
+    /// Забывание при оценке точности прогноза по змейке.
+    pub calibration_forget: f64,
+    /// Пределы погрешности прогноза для решений.
+    pub min_eps: f64,
+    pub max_eps: f64,
+}
+
+impl Default for PredictSettings {
+    fn default() -> Self {
+        Self {
+            epsilon: 0.15,
+            forget: 0.9,
+            min_prob: 0.001,
+            calibration_forget: 0.98,
+            min_eps: 0.005,
+            max_eps: 0.5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppearanceSettings {
+    pub color: String,
+    pub head: String,
+    pub tail: String,
+    pub author: String,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            color: "#E8590C".to_string(),
+            head: "default".to_string(),
+            tail: "default".to_string(),
+            author: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecordSettings {
+    /// Папка, куда записывать игры (по файлу `<игра>-<змейка>.jsonl`). Пусто — не записывать.
+    pub games_dir: String,
+}
+
+impl Settings {
+    /// Значения по умолчанию, общие для всего процесса (для тестов и `Context::new`).
+    pub fn defaults() -> &'static Settings {
+        static DEFAULTS: LazyLock<Settings> = LazyLock::new(Settings::default);
+        &DEFAULTS
+    }
+
+    /// Проверка значений: опечатки и сочетания, которые сломали бы бота.
+    pub fn validate(&self) -> Result<(), String> {
+        let enabled = self.strategies.enabled.join(",");
+        if self.strategies.enabled.is_empty() {
+            return Err("strategies.enabled: нужна хотя бы одна стратегия".into());
+        }
+        strategy::select(Some(&enabled)).map_err(|e| format!("strategies.enabled: {e}"))?;
+
+        let range = |name: &str, v: f64, lo: f64, hi: f64| {
+            if (lo..=hi).contains(&v) {
+                Ok(())
+            } else {
+                Err(format!("{name} = {v}: нужно от {lo} до {hi}"))
+            }
+        };
+        let p = &self.predict;
+        range("predict.epsilon", p.epsilon, 0.001, 0.75)?;
+        range("predict.forget", p.forget, 0.0, 1.0)?;
+        range("predict.min_prob", p.min_prob, 1e-9, 0.5)?;
+        range("predict.calibration_forget", p.calibration_forget, 0.0, 1.0)?;
+        range("predict.min_eps", p.min_eps, 0.0, 0.75)?;
+        range("predict.max_eps", p.max_eps, p.min_eps, 0.75)?;
+        range(
+            "forecast.head_risk_ignore",
+            self.forecast.head_risk_ignore,
+            0.0,
+            1.0,
+        )?;
+        range(
+            "eat.rival_heading_min",
+            self.eat.rival_heading_min,
+            0.0,
+            1.0,
+        )?;
+        range(
+            "time.budget_percent",
+            self.time.budget_percent as f64,
+            1.0,
+            95.0,
+        )?;
+        if self.time.game_memory_minutes == 0 {
+            return Err("time.game_memory_minutes: нужна хотя бы 1 минута".into());
+        }
+        if self.eat.health_margin < 0 {
+            return Err("eat.health_margin: не может быть меньше 0".into());
+        }
+
+        // Инварианты приоритетов (см. README стратегий): голод важнее всего остального,
+        // а survive — запасной вариант с самым низким приоритетом.
+        let hungry = self.eat.priority_hungry;
+        if hungry <= self.eat.priority_grow || hungry <= self.hunt.priority {
+            return Err(format!(
+                "eat.priority_hungry = {hungry}: голод должен быть важнее роста \
+                 (eat.priority_grow) и охоты (hunt.priority)"
+            ));
+        }
+        let lowest_other = self.eat.priority_grow.min(self.hunt.priority);
+        if self.survive.priority >= lowest_other {
+            return Err(format!(
+                "survive.priority = {}: запасная стратегия должна быть ниже всех остальных",
+                self.survive.priority
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Загрузить настройки так же, как бот при запуске: файл, переменные окружения, проверка.
+/// Возвращает настройки и откуда они взяты (для лога).
+pub fn load_from_env() -> Result<(Settings, String), String> {
+    let env = |k: &str| std::env::var(k).ok();
+    let (text, source) = match env("SNAKE_SETTINGS").filter(|p| !p.trim().is_empty()) {
+        Some(path) => {
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            (Some(text), path)
+        }
+        None => match std::fs::read_to_string(DEFAULT_FILE) {
+            Ok(text) => (Some(text), DEFAULT_FILE.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                None,
+                format!("значения по умолчанию: файла {DEFAULT_FILE} нет"),
+            ),
+            Err(e) => return Err(format!("{DEFAULT_FILE}: {e}")),
+        },
+    };
+    let settings = from_sources(text.as_deref(), &env)
+        .map_err(|e| format!("настройки (файл {source} и переменные SNAKE_*): {e}"))?;
+    Ok((settings, source))
+}
+
+/// Собрать настройки из текста файла (`None` — файла нет) и переменных окружения `env`.
+pub fn from_sources(
+    file: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Settings, String> {
+    let mut table = match file {
+        Some(text) => text.parse::<Table>().map_err(|e| e.to_string())?,
+        None => Table::new(),
+    };
+    apply_shortcuts(&mut table, env)?;
+    if let Some(set) = env("SNAKE_SET") {
+        apply_set(&mut table, &set)?;
+    }
+    let settings: Settings = Value::Table(table)
+        .try_into()
+        .map_err(|e: toml::de::Error| e.to_string())?;
+    settings.validate()?;
+    Ok(settings)
+}
+
+/// `SNAKE_STRATEGIES`, `SNAKE_TEAM`, `SNAKE_FORECAST`.
+fn apply_shortcuts(table: &mut Table, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let list = |s: &str| -> Vec<Value> {
+        s.split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(|x| Value::String(x.to_string()))
+            .collect()
+    };
+    // Пустая SNAKE_STRATEGIES ничего не меняет: так скрипты передают «не задано».
+    if let Some(s) = env("SNAKE_STRATEGIES").filter(|s| !s.trim().is_empty()) {
+        set_path(table, "strategies.enabled", Value::Array(list(&s)))?;
+    }
+    // Пустая SNAKE_TEAM означает «напарников нет».
+    if let Some(s) = env("SNAKE_TEAM") {
+        set_path(table, "team.names", Value::Array(list(&s)))?;
+    }
+    if let Some(s) = env("SNAKE_FORECAST").filter(|s| !s.trim().is_empty()) {
+        let (mut food, mut heads) = (false, false);
+        if s.trim() != "off" {
+            for part in s.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+                match part {
+                    "food" => food = true,
+                    "heads" => heads = true,
+                    other => {
+                        return Err(format!(
+                            "SNAKE_FORECAST: неизвестное {other:?}, есть: food, heads, off"
+                        ));
+                    }
+                }
+            }
+        }
+        set_path(table, "forecast.food", Value::Boolean(food))?;
+        set_path(table, "forecast.heads", Value::Boolean(heads))?;
+    }
+    Ok(())
+}
+
+/// `SNAKE_SET="eat.length_lead=3; forecast.heads=true; team.names=[\"a\",\"b\"]"`.
+/// Значение читается как в TOML; если не получилось — как строка.
+fn apply_set(table: &mut Table, set: &str) -> Result<(), String> {
+    for item in set.split(';').map(str::trim).filter(|x| !x.is_empty()) {
+        let (path, raw) = item
+            .split_once('=')
+            .ok_or_else(|| format!("SNAKE_SET: {item:?} — нужно раздел.имя=значение"))?;
+        let raw = raw.trim();
+        let value = format!("v = {raw}")
+            .parse::<Table>()
+            .ok()
+            .and_then(|mut t| t.remove("v"))
+            .unwrap_or_else(|| Value::String(raw.to_string()));
+        set_path(table, path.trim(), value)?;
+    }
+    Ok(())
+}
+
+fn set_path(table: &mut Table, path: &str, value: Value) -> Result<(), String> {
+    let mut parts: Vec<&str> = path.split('.').collect();
+    let last = parts
+        .pop()
+        .filter(|s| !s.is_empty())
+        .ok_or("пустое имя настройки")?;
+    let mut current = table;
+    for part in parts {
+        current = current
+            .entry(part)
+            .or_insert_with(|| Value::Table(Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| format!("{path}: {part} — не раздел"))?;
+    }
+    current.insert(last.to_string(), value);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REPO_FILE: &str = include_str!("../settings.toml");
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    /// Все ключи таблицы `a`, которых нет в `b` (через точку).
+    fn missing_keys(a: &Table, b: &Table, prefix: &str, out: &mut Vec<String>) {
+        for (k, v) in a {
+            let path = format!("{prefix}{k}");
+            match (v, b.get(k)) {
+                (Value::Table(ta), Some(Value::Table(tb))) => {
+                    missing_keys(ta, tb, &format!("{path}."), out)
+                }
+                (_, Some(_)) => {}
+                (_, None) => out.push(path),
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_are_valid() {
+        Settings::default().validate().unwrap();
+    }
+
+    #[test]
+    fn repo_file_is_valid_and_lists_every_setting() {
+        from_sources(Some(REPO_FILE), &no_env).unwrap();
+        let file: Table = REPO_FILE.parse().unwrap();
+        let defaults = match Value::try_from(Settings::default()).unwrap() {
+            Value::Table(t) => t,
+            _ => unreachable!(),
+        };
+        let mut missing = Vec::new();
+        missing_keys(&defaults, &file, "", &mut missing);
+        assert!(
+            missing.is_empty(),
+            "в settings.toml нет настроек: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn typos_and_bad_values_are_errors() {
+        assert!(from_sources(Some("[eat]\nhealth_marjin = 5"), &no_env).is_err());
+        assert!(from_sources(Some("[eat]\nhealth_margin = \"много\""), &no_env).is_err());
+        assert!(from_sources(Some("[strategies]\nenabled = [\"fly\"]"), &no_env).is_err());
+        let err = from_sources(Some("[hunt]\npriority = 95"), &no_env).unwrap_err();
+        assert!(err.contains("голод"), "{err}");
+        assert!(from_sources(Some("[survive]\npriority = 45"), &no_env).is_err());
+    }
+
+    #[test]
+    fn environment_overrides_file() {
+        let file = "[eat]\nlength_lead = 4\n[team]\nnames = [\"x\"]";
+        let env = |k: &str| match k {
+            "SNAKE_SET" => {
+                Some("eat.length_lead=3; forecast.heads=true; appearance.color=#123456".into())
+            }
+            "SNAKE_TEAM" => Some(String::new()),
+            "SNAKE_FORECAST" => Some("off".into()),
+            "SNAKE_STRATEGIES" => Some("eat, survive".into()),
+            _ => None,
+        };
+        let s = from_sources(Some(file), &env).unwrap();
+        assert_eq!(s.eat.length_lead, 3, "SNAKE_SET важнее файла");
+        assert!(s.forecast.heads, "SNAKE_SET важнее SNAKE_FORECAST");
+        assert!(!s.forecast.food);
+        assert_eq!(
+            s.appearance.color, "#123456",
+            "не TOML — читается как строка"
+        );
+        assert!(
+            s.team.names.is_empty(),
+            "пустая SNAKE_TEAM — напарников нет"
+        );
+        assert_eq!(s.strategies.enabled, ["eat", "survive"]);
+
+        let only_file = from_sources(Some(file), &no_env).unwrap();
+        assert_eq!(only_file.eat.length_lead, 4);
+        assert_eq!(
+            only_file.eat.health_margin, 10,
+            "чего нет в файле — по умолчанию"
+        );
+        assert_eq!(only_file.team.names, ["x"]);
+    }
+}

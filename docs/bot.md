@@ -22,6 +22,7 @@ src/
   bin/autopsy.rs разбор гибели нашей змейки по записанным играм: был ли выход и за сколько ходов нас загнали
   bin/simcheck.rs проверка симулятора на полных записях игр с Arena
   bin/rollcheck.rs проверка розыгрыша на записанных играх: видна ли гибель заранее, был ли выход
+  bin/foodcheck.rs почему змейка не идёт к лёгкой еде: eat не нужна, не нашла хода или розыгрыш выбрал другую
   testkit.rs     помощники для тестов
   strategy/
     README.md    обзор стратегий, общий контракт, порядок безопасной правки, шаблон README
@@ -102,6 +103,8 @@ cargo run --release --bin predict -- games/arena/*.jsonl   # как прогно
 cargo run --release --bin autopsy -- games/arena/*.jsonl   # почему погибала наша змейка
 cargo run --release --bin simcheck -- games/arena/details/*.json   # симулятор против полных записей Arena
 cargo run --release --bin rollcheck -- games/arena/*.jsonl  # розыгрыш на записанных играх
+python3 -I scripts/analysis/details_to_states.py FatTastySnakie /tmp/states games/<серия>/details/*.json   # записи Arena → состояния глазами нашей змейки
+cargo run --release --bin foodcheck -- /tmp/states/*.jsonl  # почему змейка не идёт к еде: приоритет или розыгрыш
 B_SET="rollout.enabled=false" scripts/team.sh 1500   # польза розыгрыша: та же версия с ним и без него
 AUTOPSY_MOVES=games/arena/moves.tsv cargo run --release --bin autopsy -- ...   # ещё и все ходы бота в файл
 python3 -I scripts/analysis/territory.py   # разбор серии на Arena по полным записям, порядок — scripts/analysis/common.py

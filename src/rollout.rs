@@ -285,8 +285,13 @@ fn score(gs: &GameState, me: &str, died_at: Option<u32>, below: usize, w: &Rollo
     let Some(i) = gs.board.snakes.iter().position(|s| s.id == me) else {
         return -1e9;
     };
-    let territory = grid::territory(&gs.board)[i] as f64;
     let mine = &gs.board.snakes[i];
+    let mut territory = grid::territory(&gs.board)[i] as f64;
+    // Территория сверх запаса (`territory_cap` × наша длина) ничего не добавляет: розыгрыш
+    // должен уводить от ловушек, а не менять цели стратегий. 0 — без ограничения.
+    if w.territory_cap > 0.0 {
+        territory = territory.min(w.territory_cap * mine.body.len() as f64);
+    }
     let longest_other = gs
         .board
         .snakes
@@ -412,6 +417,29 @@ mod tests {
         let ctx = Context::build(&gs, Instant::now(), &team, None, &settings);
         let decision = decide_move(&ctx, &inputs(&strategies, &models, &predictor, &team));
         assert_eq!(decision, brain::decide(&ctx, &strategies));
+    }
+
+    #[test]
+    fn territory_beyond_the_cap_adds_nothing() {
+        // Одна змейка длины 3 на пустом поле 7x7: её территория — все клетки, кроме головы (48),
+        // клетки тела тоже освобождаются со временем.
+        let gs = state(
+            7,
+            7,
+            snake("me", &[(3, 3), (3, 2), (3, 1)], 100),
+            vec![],
+            &[],
+        );
+        let mut w = RolloutSettings {
+            territory_weight: 1.0,
+            length_weight: 0.0,
+            health_weight: 0.0,
+            ..RolloutSettings::default()
+        };
+        w.territory_cap = 0.0;
+        assert_eq!(score(&gs, "me", None, 0, &w), 48.0);
+        w.territory_cap = 2.0;
+        assert_eq!(score(&gs, "me", None, 0, &w), 6.0, "не больше 2 × длина");
     }
 
     #[test]

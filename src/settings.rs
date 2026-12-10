@@ -224,6 +224,8 @@ pub struct RolloutSettings {
     pub depth: u32,
     /// Оценка позиции в конце розыгрыша: очки за клетку нашей территории,
     pub territory_weight: f64,
+    /// но не больше `territory_cap` × наша длина клеток (0 — без ограничения),
+    pub territory_cap: f64,
     /// за клетку длины сверх самой длинной соседки (меньше — штраф),
     pub length_weight: f64,
     /// за единицу здоровья.
@@ -236,6 +238,7 @@ impl Default for RolloutSettings {
             enabled: true,
             depth: 5,
             territory_weight: 1.0,
+            territory_cap: 2.0,
             length_weight: 2.0,
             health_weight: 0.05,
         }
@@ -299,6 +302,7 @@ impl Settings {
         let r = &self.rollout;
         range("rollout.depth", r.depth as f64, 1.0, 20.0)?;
         range("rollout.territory_weight", r.territory_weight, 0.0, 1000.0)?;
+        range("rollout.territory_cap", r.territory_cap, 0.0, 50.0)?;
         range("rollout.length_weight", r.length_weight, 0.0, 1000.0)?;
         range("rollout.health_weight", r.health_weight, 0.0, 1000.0)?;
         if self.time.game_memory_minutes == 0 {

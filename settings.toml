@@ -88,3 +88,7 @@ author = ""
 # Их разбирает утилита: cargo run --release --bin predict -- <папка>/*.jsonl
 # Пусто — не записывать. Для игр на Arena удобно: SNAKE_SET="record.games_dir=games/arena".
 games_dir = ""
+
+[monitor]
+# Статичный пароль панели /monitor. Пустая строка отключает панель.
+password = "NnFjO7j1-ihNzaob3sArl6zRPdMkH_bS"

@@ -1,0 +1,180 @@
+:root {
+  color-scheme: dark;
+  --bg: #101512;
+  --surface: #181f1a;
+  --line: #2e3930;
+  --text: #eef4ed;
+  --muted: #a7b5a9;
+  --accent: #bbf181;
+  --board: #141b16;
+  --grid: #2a362e;
+  --food: #ff8e86;
+  --hazard: #583831;
+  font: 16px/1.5 system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+
+.shell {
+  width: min(1120px, calc(100% - 40px));
+  margin-inline: auto;
+}
+
+.topbar {
+  border-bottom: 1px solid var(--line);
+  background: #141a16;
+}
+
+.topbar-inner, .session, .section-header, .match-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.topbar-inner { min-height: 64px; }
+.brand { font-weight: 780; letter-spacing: -.025em; }
+.session { font-size: .85rem; }
+
+.live {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  gap: 8px;
+  color: var(--accent);
+}
+
+.signal {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 10px #bbf18666;
+}
+
+main { padding-block: 36px 64px; }
+
+h1, h2, p { margin: 0; }
+h1 {
+  font-size: clamp(1.7rem, 3.5vw, 2.45rem);
+  line-height: 1.15;
+  letter-spacing: -.045em;
+}
+
+.gate {
+  width: min(100%, 430px);
+  margin: clamp(16px, 8vh, 80px) auto 0;
+  padding: clamp(20px, 5vw, 32px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+form { display: grid; gap: 10px; margin-top: 24px; }
+label { font-size: .9rem; color: var(--muted); }
+
+input, button {
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font: inherit;
+}
+
+input { width: 100%; color: var(--text); background: var(--bg); }
+
+button {
+  background: var(--accent);
+  color: #172310;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+form button { margin-top: 4px; }
+button:hover { filter: brightness(1.1); }
+button:disabled { opacity: .65; cursor: wait; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+button.secondary {
+  min-height: 36px;
+  color: var(--text);
+  background: var(--surface);
+  font-weight: 550;
+}
+
+#notice { margin-top: 14px; color: var(--muted); }
+.section-header { justify-content: flex-start; margin-bottom: 24px; }
+
+.count, .turn {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: var(--bg);
+  color: var(--muted);
+  font: .78rem/1.5 ui-monospace, monospace;
+}
+
+.empty {
+  padding: 52px 20px;
+  text-align: center;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+}
+
+.empty p, .match-meta { color: var(--muted); font-size: .875rem; }
+.empty p { margin-top: 5px; }
+
+.games {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+.match {
+  min-width: 0;
+  width: 100%;
+  max-width: 460px;
+  padding: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.match-header { margin-bottom: 14px; }
+.match-details { min-width: 0; }
+
+.match-title, .match-meta, .snake-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.match-title { font-size: 1rem; }
+.board { display: block; width: 100%; height: auto; border-radius: 6px; background: var(--board); }
+.roster { list-style: none; margin: 12px 0 0; padding: 0; }
+
+.snake {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 7px;
+  font-size: .875rem;
+}
+
+.snake + .snake { border-top: 1px solid var(--line); }
+.snake-color { flex: 0 0 10px; height: 10px; border-radius: 3px; }
+.stats { margin-left: auto; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.own { font-size: .7rem; font-weight: 750; color: var(--accent); }
+
+@media (max-width: 410px) {
+  .shell { width: calc(100% - 28px); }
+  .session { gap: 8px; }
+  button.secondary { padding-inline: 8px; }
+  .match { padding: 12px; }
+}

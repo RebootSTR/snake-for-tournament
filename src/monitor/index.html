@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Мониторинг · Battlesnake</title>
+  <link rel="stylesheet" href="/monitor/ui.css">
+  <script src="/monitor/ui.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <span class="brand">Battlesnake</span>
+      <div id="session" class="session" hidden>
+        <span class="live"><span class="signal" aria-hidden="true"></span>В эфире</span>
+        <button id="leave" class="secondary" type="button">Отключиться</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section id="gate" class="gate">
+      <h1>Мониторинг игр</h1>
+      <form id="login" method="post">
+        <label for="password">Пароль панели</label>
+        <input id="password" type="password" autocomplete="current-password" required>
+        <button id="enter" type="submit">Подключиться</button>
+      </form>
+      <p id="notice" role="status" hidden></p>
+    </section>
+
+    <section id="dashboard" hidden>
+      <header class="section-header">
+        <h1>Текущие игры</h1>
+        <span id="game-count" class="count" aria-label="Количество текущих игр">0</span>
+      </header>
+      <div id="empty" class="empty" role="status">
+        <strong>Ждём следующий ход</strong>
+        <p>Поля появятся, когда сервер получит новые события матчей.</p>
+      </div>
+      <div id="games" class="games"></div>
+    </section>
+  </main>
+
+  <template id="game-template">
+    <article class="match">
+      <div class="match-header">
+        <div class="match-details">
+          <h2 class="match-title"></h2>
+          <p class="match-meta"></p>
+        </div>
+        <span class="turn"></span>
+      </div>
+      <canvas class="board"></canvas>
+      <ul class="roster" aria-label="Змейки на поле"></ul>
+    </article>
+  </template>
+
+  <template id="snake-template">
+    <li class="snake">
+      <span class="snake-color" aria-hidden="true"></span>
+      <span class="snake-name"></span>
+      <span class="own" hidden>Бот</span>
+      <span class="stats"></span>
+    </li>
+  </template>
+</body>
+</html>

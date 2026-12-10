@@ -6,9 +6,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::body::{Body, Bytes};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequest, Request, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 
@@ -16,6 +17,7 @@ use crate::api::{GameState, InfoResponse, MoveResponse};
 use crate::brain;
 use crate::context::Context;
 use crate::geometry::Direction;
+use crate::monitor::{self, Monitor, Phase};
 use crate::predict::{self, Model, Predictor};
 use crate::settings::Settings;
 use crate::strategy::{self, Strategy};
@@ -38,6 +40,7 @@ pub struct AppState {
     /// игры — по очереди. Один сервер может вести в игре нескольких змеек (так делает
     /// `scripts/team.sh`), и у каждой своя память.
     games: Arc<Mutex<HashMap<String, GameMemory>>>,
+    monitor: Option<Arc<Monitor>>,
 }
 
 impl AppState {
@@ -45,12 +48,14 @@ impl AppState {
     pub fn new(settings: Settings) -> Result<Self, String> {
         let strategies = strategy::select(Some(&settings.strategies.enabled.join(",")))?;
         let team = Team::new(settings.team.names.iter().map(String::as_str));
+        let monitor = Monitor::new(&settings.monitor.password).map(Arc::new);
         Ok(Self {
             settings: Arc::new(settings),
             strategies: Arc::new(strategies),
             team: Arc::new(team),
             models: Arc::new(predict::library()),
             games: Arc::default(),
+            monitor,
         })
     }
 
@@ -89,12 +94,17 @@ fn memory_key(gs: &GameState) -> String {
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let monitoring = state.monitor.clone().map(monitor::router);
+    let bot = Router::new()
         .route("/", get(info))
         .route("/start", post(start))
         .route("/move", post(make_move))
         .route("/end", post(end))
-        .with_state(state)
+        .with_state(state);
+    match monitoring {
+        Some(monitoring) => bot.merge(monitoring),
+        None => bot,
+    }
 }
 
 /// Ответ на `GET /`: версия API и внешний вид змейки из `[appearance]`.
@@ -110,7 +120,18 @@ async fn info(State(app): State<AppState>) -> Json<InfoResponse> {
     })
 }
 
-async fn start(State(app): State<AppState>, Json(gs): Json<GameState>) -> StatusCode {
+async fn start(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, JsonRejection> {
+    // Сохраняем исходные байты, оставляя проверку Content-Type и JSON экстрактору Axum.
+    let mut request = Request::new(Body::from(body.clone()));
+    *request.headers_mut() = headers;
+    let Json(gs) = Json::<GameState>::from_request(request, &app).await?;
+    if let Some(monitor) = &app.monitor {
+        monitor.publish(Phase::Start, &body);
+    }
     // Имена всех змеек и кого мы считаем напарниками: так проверяем, что список команды совпадает
     // с тем, как Arena присылает имена.
     let others = gs.board.snakes.iter().filter(|s| s.id != gs.you.id);
@@ -132,7 +153,7 @@ async fn start(State(app): State<AppState>, Json(gs): Json<GameState>) -> Status
         timeout = gs.game.timeout,
         "start"
     );
-    StatusCode::OK
+    Ok(StatusCode::OK)
 }
 
 async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveResponse> {
@@ -147,6 +168,9 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
             });
         }
     };
+    if let Some(monitor) = &app.monitor {
+        monitor.publish(Phase::Move, &body);
+    }
     // Расчёт может быть тяжёлым (поиск вперёд), поэтому уводим его с потоков, обслуживающих сеть.
     let result = tokio::task::spawn_blocking(move || {
         // Прогноз ходов других змеек (см. docs/prediction.md).
@@ -200,6 +224,9 @@ async fn end(State(app): State<AppState>, body: Bytes) -> StatusCode {
             return StatusCode::BAD_REQUEST;
         }
     };
+    if let Some(monitor) = &app.monitor {
+        monitor.publish(Phase::End, &body);
+    }
     record(&app.settings.record.games_dir, &gs, &body);
     // Итог прогноза: насколько хорошо мы угадывали ходы каждой змейки.
     let mut memory = app.take_game(&memory_key(&gs));

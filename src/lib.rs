@@ -15,6 +15,7 @@ pub mod brain;
 pub mod context;
 pub mod geometry;
 pub mod grid;
+mod monitor;
 pub mod predict;
 pub mod server;
 pub mod settings;

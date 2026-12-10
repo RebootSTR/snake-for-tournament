@@ -32,6 +32,7 @@ pub struct Settings {
     pub predict: PredictSettings,
     pub appearance: AppearanceSettings,
     pub record: RecordSettings,
+    pub monitor: MonitorSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -210,6 +211,13 @@ impl Default for AppearanceSettings {
 pub struct RecordSettings {
     /// Папка, куда записывать игры (по файлу `<игра>-<змейка>.jsonl`). Пусто — не записывать.
     pub games_dir: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MonitorSettings {
+    /// Пароль к прямой трансляции. Пустая строка отключает панель.
+    pub password: String,
 }
 
 impl Settings {

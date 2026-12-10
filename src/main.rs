@@ -29,7 +29,8 @@ async fn main() {
         Err(_) => 8000,
     };
     let (settings, source) = settings::load_from_env().unwrap_or_else(|e| fail(&e));
-    let summary = serde_json::to_string(&settings).unwrap_or_default();
+    let mut summary = serde_json::to_value(&settings).unwrap_or_default();
+    summary["monitor"] = serde_json::json!({ "enabled": !settings.monitor.password.is_empty() });
     let state = AppState::new(settings).unwrap_or_else(|e| fail(&e));
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))

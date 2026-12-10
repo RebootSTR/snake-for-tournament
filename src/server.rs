@@ -23,68 +23,121 @@ use crate::settings::Settings;
 use crate::strategy::{self, Strategy};
 use crate::team::Team;
 
-/// Что бот помнит об одной игре между ходами.
-#[derive(Default)]
-struct GameMemory {
-    predictor: Predictor,
-    touched: Option<Instant>,
+mod live_settings;
+
+struct Configuration {
+    revision: u64,
+    settings: Settings,
+    strategies: Vec<Box<dyn Strategy>>,
+    team: Team,
+}
+
+impl Configuration {
+    fn new(settings: Settings) -> Result<Self, String> {
+        let strategies = strategy::select(Some(&settings.strategies.enabled.join(",")))?;
+        let team = Team::new(settings.team.names.iter().map(String::as_str));
+        Ok(Self {
+            revision: 0,
+            settings,
+            strategies,
+            team,
+        })
+    }
+}
+
+struct Game {
+    config: Arc<Configuration>,
+    predictor: tokio::sync::Mutex<Predictor>,
+}
+
+impl Game {
+    fn new(config: Arc<Configuration>) -> Self {
+        Self {
+            config,
+            predictor: Default::default(),
+        }
+    }
+}
+
+struct TrackedGame {
+    game: Arc<Game>,
+    touched: Instant,
+}
+
+struct LiveState {
+    current: Arc<Configuration>,
+    // У каждой змейки в матче своя конфигурация и прогноз, даже если сервер обслуживает обе.
+    games: HashMap<String, TrackedGame>,
 }
 
 #[derive(Clone)]
 pub struct AppState {
-    settings: Arc<Settings>,
-    strategies: Arc<Vec<Box<dyn Strategy>>>,
-    team: Arc<Team>,
+    baseline: Arc<Configuration>,
+    live: Arc<Mutex<LiveState>>,
     models: Arc<Vec<Model>>,
-    /// Память по ключу `memory_key`: игра и наша змейка. Игры идут параллельно, а ходы одной
-    /// игры — по очереди. Один сервер может вести в игре нескольких змеек (так делает
-    /// `scripts/team.sh`), и у каждой своя память.
-    games: Arc<Mutex<HashMap<String, GameMemory>>>,
     monitor: Option<Arc<Monitor>>,
 }
 
 impl AppState {
     /// Состояние сервера по настройкам. Настройки уже проверены (`Settings::validate`).
     pub fn new(settings: Settings) -> Result<Self, String> {
-        let strategies = strategy::select(Some(&settings.strategies.enabled.join(",")))?;
-        let team = Team::new(settings.team.names.iter().map(String::as_str));
         let monitor = Monitor::new(&settings.monitor.password).map(Arc::new);
+        let baseline = Arc::new(Configuration::new(settings)?);
         Ok(Self {
-            settings: Arc::new(settings),
-            strategies: Arc::new(strategies),
-            team: Arc::new(team),
+            live: Arc::new(Mutex::new(LiveState {
+                current: baseline.clone(),
+                games: HashMap::new(),
+            })),
+            baseline,
             models: Arc::new(predict::library()),
-            games: Arc::default(),
             monitor,
         })
     }
 
-    pub fn settings(&self) -> &Settings {
-        &self.settings
+    fn current(&self) -> Arc<Configuration> {
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current
+            .clone()
     }
 
-    /// Забрать память игры (или начать новую). После хода её нужно вернуть через `put_game`.
-    fn take_game(&self, id: &str) -> GameMemory {
-        let mut games = self.games.lock().unwrap_or_else(|e| e.into_inner());
-        games.remove(id).unwrap_or_default()
+    fn activate(&self, mut config: Configuration) -> Arc<Configuration> {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        if config.settings != live.current.settings {
+            config.revision = live.current.revision + 1;
+            live.current = Arc::new(config);
+            tracing::info!(
+                revision = live.current.revision,
+                "настройки для новых игр обновлены"
+            );
+        }
+        live.current.clone()
     }
 
-    fn put_game(&self, id: String, mut memory: GameMemory) {
+    fn game(&self, key: String) -> Arc<Game> {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        memory.touched = Some(now);
-        // Память об игре, для которой не пришёл `/end`, стирается через `time.game_memory_minutes`.
-        let ttl = Duration::from_secs(self.settings.time.game_memory_minutes * 60);
-        let mut games = self.games.lock().unwrap_or_else(|e| e.into_inner());
-        games.retain(|_, g| g.touched.is_some_and(|t| now.duration_since(t) < ttl));
-        games.insert(id, memory);
+        live.games.retain(|_, tracked| {
+            let minutes = tracked.game.config.settings.time.game_memory_minutes;
+            let ttl = Duration::from_secs(minutes.saturating_mul(60));
+            now.duration_since(tracked.touched) < ttl
+        });
+        let config = live.current.clone();
+        let tracked = live.games.entry(key).or_insert_with(|| TrackedGame {
+            game: Arc::new(Game::new(config)),
+            touched: now,
+        });
+        tracked.touched = now;
+        tracked.game.clone()
     }
 
-    pub fn team(&self) -> &Team {
-        &self.team
-    }
-
-    pub fn strategy_names(&self) -> Vec<&'static str> {
-        self.strategies.iter().map(|s| s.name()).collect()
+    fn finish_game(&self, key: &str) -> Arc<Game> {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.games
+            .remove(key)
+            .map(|tracked| tracked.game)
+            .unwrap_or_else(|| Arc::new(Game::new(live.current.clone())))
     }
 }
 
@@ -107,9 +160,15 @@ pub fn router(state: AppState) -> Router {
     }
 }
 
+pub fn router_with_settings_token(state: AppState, token: &str) -> Result<Router, String> {
+    let admin = live_settings::router(state.clone(), token)?;
+    Ok(router(state).merge(admin))
+}
+
 /// Ответ на `GET /`: версия API и внешний вид змейки из `[appearance]`.
 async fn info(State(app): State<AppState>) -> Json<InfoResponse> {
-    let look = &app.settings.appearance;
+    let config = app.current();
+    let look = &config.settings.appearance;
     Json(InfoResponse {
         apiversion: "1",
         author: look.author.clone(),
@@ -132,12 +191,13 @@ async fn start(
     if let Some(monitor) = &app.monitor {
         monitor.publish(Phase::Start, &body);
     }
+    let game = app.game(memory_key(&gs));
     // Имена всех змеек и кого мы считаем напарниками: так проверяем, что список команды совпадает
     // с тем, как Arena присылает имена.
     let others = gs.board.snakes.iter().filter(|s| s.id != gs.you.id);
     let names: Vec<&str> = others.clone().map(|s| s.name.as_str()).collect();
     let mates: Vec<&str> = others
-        .filter(|s| app.team.contains(&s.name))
+        .filter(|s| game.config.team.contains(&s.name))
         .map(|s| s.name.as_str())
         .collect();
     tracing::info!(
@@ -151,6 +211,7 @@ async fn start(
         others = ?names,
         teammates = ?mates,
         timeout = gs.game.timeout,
+        settings_revision = game.config.revision,
         "start"
     );
     Ok(StatusCode::OK)
@@ -171,19 +232,30 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
     if let Some(monitor) = &app.monitor {
         monitor.publish(Phase::Move, &body);
     }
+    let game = app.game(memory_key(&gs));
     // Расчёт может быть тяжёлым (поиск вперёд), поэтому уводим его с потоков, обслуживающих сеть.
     let result = tokio::task::spawn_blocking(move || {
         // Прогноз ходов других змеек (см. docs/prediction.md).
-        let key = memory_key(&gs);
-        let mut memory = app.take_game(&key);
-        memory
-            .predictor
-            .observe(&gs, &app.models, Some(&gs.you.id), &app.team, &app.settings);
-        let forecasts = memory.predictor.forecasts(&app.settings.predict);
+        let config = &game.config;
+        let mut predictor = game.predictor.blocking_lock();
+        predictor.observe(
+            &gs,
+            &app.models,
+            Some(&gs.you.id),
+            &config.team,
+            &config.settings,
+        );
+        let forecasts = predictor.forecasts(&config.settings.predict);
         let predict_us = received.elapsed().as_micros() as u64;
 
-        let ctx = Context::build(&gs, received, &app.team, Some(&forecasts), &app.settings);
-        let decision = brain::decide(&ctx, &app.strategies);
+        let ctx = Context::build(
+            &gs,
+            received,
+            &config.team,
+            Some(&forecasts),
+            &config.settings,
+        );
+        let decision = brain::decide(&ctx, &config.strategies);
         tracing::debug!(
             game = %gs.game.id,
             turn = gs.turn,
@@ -194,8 +266,7 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
             elapsed_us = received.elapsed().as_micros() as u64,
             "move"
         );
-        app.put_game(key, memory);
-        record(&app.settings.record.games_dir, &gs, &body);
+        record(&config.settings.record.games_dir, &gs, &body);
         decision
     })
     .await;
@@ -227,13 +298,19 @@ async fn end(State(app): State<AppState>, body: Bytes) -> StatusCode {
     if let Some(monitor) = &app.monitor {
         monitor.publish(Phase::End, &body);
     }
-    record(&app.settings.record.games_dir, &gs, &body);
+    let game = app.finish_game(&memory_key(&gs));
+    let config = &game.config;
+    let mut predictor = game.predictor.lock().await;
+    record(&config.settings.record.games_dir, &gs, &body);
     // Итог прогноза: насколько хорошо мы угадывали ходы каждой змейки.
-    let mut memory = app.take_game(&memory_key(&gs));
-    memory
-        .predictor
-        .observe(&gs, &app.models, Some(&gs.you.id), &app.team, &app.settings);
-    for (_, track) in memory.predictor.tracks() {
+    predictor.observe(
+        &gs,
+        &app.models,
+        Some(&gs.you.id),
+        &config.team,
+        &config.settings,
+    );
+    for (_, track) in predictor.tracks() {
         tracing::info!(
             game = %gs.game.id,
             me = %gs.you.name,
@@ -254,6 +331,7 @@ async fn end(State(app): State<AppState>, body: Bytes) -> StatusCode {
         turns = gs.turn,
         alive,
         winner,
+        settings_revision = config.revision,
         "end"
     );
     StatusCode::OK

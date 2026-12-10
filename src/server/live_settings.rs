@@ -124,10 +124,14 @@ mod tests {
         assert!(apply_revision(&baseline, "[monitor]\npassword = 'other'").is_err());
     }
 
-    #[test]
-    fn revisions_apply_to_new_games_and_retries_reuse_the_revision() {
+    #[tokio::test]
+    async fn revisions_apply_to_new_games_and_retries_reuse_the_revision() {
         let baseline = Settings::default();
-        let app = AppState::new(baseline.clone()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let appearance =
+            crate::appearance::AppearanceStore::load_file(directory.path().join("appearance.toml"))
+                .await;
+        let app = AppState::with_appearance(baseline.clone(), appearance).unwrap();
         let first = app.game("first/snake".into());
         let changed = apply_revision(&baseline, "[eat]\nlength_lead = 3").unwrap();
         for _ in 0..2 {

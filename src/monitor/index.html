@@ -30,6 +30,69 @@
     </section>
 
     <section id="dashboard" hidden>
+      <details id="appearance-editor" class="appearance">
+        <summary>Внешний вид змейки</summary>
+        <form id="appearance-form" method="post">
+          <fieldset id="appearance-fields" disabled>
+            <div class="appearance-fields">
+              <div class="appearance-field">
+                <label for="appearance-color">Цвет</label>
+                <div class="color-field">
+                  <input id="appearance-picker" type="color" aria-label="Выбрать цвет">
+                  <input id="appearance-color" type="text" placeholder="#RRGGBB"
+                         pattern="#[0-9A-Fa-f]{6}" maxlength="7" spellcheck="false" required>
+                </div>
+              </div>
+              <div class="appearance-field">
+                <label for="appearance-head">Голова</label>
+                <input id="appearance-head" type="text" list="appearance-heads"
+                       maxlength="64" spellcheck="false" autocomplete="off" required>
+                <datalist id="appearance-heads">
+                  <option value="default">
+                  <option value="beluga">
+                  <option value="bendr">
+                  <option value="dead">
+                  <option value="evil">
+                  <option value="fang">
+                  <option value="pixel">
+                  <option value="safe">
+                  <option value="sand-worm">
+                  <option value="shades">
+                  <option value="silly">
+                  <option value="smile">
+                  <option value="tongue">
+                </datalist>
+              </div>
+              <div class="appearance-field">
+                <label for="appearance-tail">Хвост</label>
+                <input id="appearance-tail" type="text" list="appearance-tails"
+                       maxlength="64" spellcheck="false" autocomplete="off" required>
+                <datalist id="appearance-tails">
+                  <option value="default">
+                  <option value="block-bum">
+                  <option value="bolt">
+                  <option value="curled">
+                  <option value="fat-rattle">
+                  <option value="freckled">
+                  <option value="hook">
+                  <option value="pixel">
+                  <option value="round-bum">
+                  <option value="sharp">
+                  <option value="skinny">
+                  <option value="small-rattle">
+                </datalist>
+              </div>
+            </div>
+            <div class="appearance-actions">
+              <button type="submit">Сохранить</button>
+              <a href="https://arena.battlesnake.com/customizations"
+                 target="_blank" rel="noopener noreferrer">Каталог Arena</a>
+            </div>
+          </fieldset>
+          <p id="appearance-status" class="appearance-status" role="status" hidden></p>
+        </form>
+      </details>
+
       <header class="section-header">
         <h1>Текущие игры</h1>
         <span id="game-count" class="count" aria-label="Количество текущих игр">0</span>

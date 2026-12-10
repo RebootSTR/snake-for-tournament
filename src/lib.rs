@@ -10,9 +10,11 @@
 //! - `sim` — симулятор правил Standard для розыгрышей вперёд;
 //! - `team` — имена змеек нашей команды (напарников не трогаем, пока на поле есть враги);
 //! - `server` — HTTP-эндпоинты;
-//! - `settings` — все настройки, которые можно крутить (`settings.toml`).
+//! - `settings` — настройки запуска (`settings.toml`);
+//! - `appearance` — внешний вид, сохранённый из панели мониторинга.
 
 pub mod api;
+mod appearance;
 pub mod brain;
 pub mod context;
 pub mod geometry;

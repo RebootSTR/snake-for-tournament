@@ -9,12 +9,15 @@ use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::sync::mpsc;
+
+use crate::appearance::{Appearance, AppearanceStore};
 
 // Верхняя граница очереди доставки для одной открытой сессии.
 const PENDING_EVENTS: usize = 16;
@@ -57,6 +60,10 @@ impl Monitor {
             password: password.to_owned(),
             feed: RwLock::default(),
         })
+    }
+
+    fn authorized(&self, password: &str) -> bool {
+        bool::from(self.password.as_bytes().ct_eq(password.as_bytes()))
     }
 
     pub(crate) fn publish(&self, phase: Phase, body: &Bytes) {
@@ -131,13 +138,23 @@ impl Drop for Subscription {
     }
 }
 
-pub(crate) fn router(monitor: Arc<Monitor>) -> Router {
+#[derive(Clone)]
+struct Dashboard {
+    monitor: Arc<Monitor>,
+    appearance: Arc<AppearanceStore>,
+}
+
+pub(crate) fn router(monitor: Arc<Monitor>, appearance: Arc<AppearanceStore>) -> Router {
     Router::new()
         .route("/monitor", get(page))
         .route("/monitor/ui.css", get(styles))
         .route("/monitor/ui.js", get(script))
         .route("/monitor/live", post(live))
-        .with_state(monitor)
+        .route("/monitor/appearance", put(update_appearance))
+        .with_state(Dashboard {
+            monitor,
+            appearance,
+        })
 }
 
 async fn page() -> impl IntoResponse {
@@ -169,11 +186,11 @@ struct Login {
     password: String,
 }
 
-async fn live(State(monitor): State<Arc<Monitor>>, Json(login): Json<Login>) -> Response {
-    if !bool::from(login.password.as_bytes().ct_eq(monitor.password.as_bytes())) {
+async fn live(State(dashboard): State<Dashboard>, Json(login): Json<Login>) -> Response {
+    if !dashboard.monitor.authorized(&login.password) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(subscription) = monitor.subscribe() else {
+    let Some(subscription) = dashboard.monitor.subscribe() else {
         return StatusCode::CONFLICT.into_response();
     };
     let ready = stream::once(async { Ok::<_, Infallible>(Event::default().comment("connected")) });
@@ -189,6 +206,32 @@ async fn live(State(monitor): State<Arc<Monitor>>, Json(login): Json<Login>) -> 
         Sse::new(ready.chain(events)).keep_alive(KeepAlive::new()),
     )
         .into_response()
+}
+
+#[derive(Deserialize)]
+struct AppearanceUpdate {
+    password: String,
+    appearance: Appearance,
+}
+
+async fn update_appearance(
+    State(dashboard): State<Dashboard>,
+    Json(update): Json<AppearanceUpdate>,
+) -> Response {
+    if !dashboard.monitor.authorized(&update.password) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Err(message) = update.appearance.validate() {
+        return appearance_error(StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
+    }
+    match dashboard.appearance.save(update.appearance).await {
+        Ok(appearance) => Json(appearance).into_response(),
+        Err(message) => appearance_error(StatusCode::SERVICE_UNAVAILABLE, message).into_response(),
+    }
+}
+
+fn appearance_error(status: StatusCode, message: &str) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({ "error": message })))
 }
 
 #[cfg(test)]

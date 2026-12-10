@@ -1,10 +1,12 @@
 //! Запуск сервера.
 //!
-//! Все настройки бота — в `settings.toml` (см. `snake_battle::settings`). Переменные окружения:
+//! Настройки запуска — в `settings.toml` (см. `snake_battle::settings`). Переменные окружения:
 //! - `PORT` — порт (по умолчанию 8000);
 //! - `RUST_LOG` — уровень логов (`info` по умолчанию, `debug` покажет каждый ход);
 //! - `SNAKE_SETTINGS` — другой файл настроек вместо `settings.toml`;
 //! - `SNAKE_SETTINGS_TOKEN` — секрет для API загрузки настроек на каждый следующий матч;
+//! - `DATABASE_URL` — PostgreSQL для внешнего вида. Локально вместо базы используется
+//!   `appearance.local.toml` или путь из `SNAKE_APPEARANCE_FILE`;
 //! - `SNAKE_SET="раздел.имя=значение; …"` — переопределить отдельные настройки;
 //! - `SNAKE_STRATEGIES`, `SNAKE_TEAM`, `SNAKE_FORECAST` — короткие переопределения
 //!   `strategies.enabled`, `team.names` и `forecast` (их используют скрипты).
@@ -32,7 +34,7 @@ async fn main() {
     let (settings, source) = settings::load_from_env().unwrap_or_else(|e| fail(&e));
     let mut summary = serde_json::to_value(&settings).unwrap_or_default();
     summary["monitor"] = serde_json::json!({ "enabled": !settings.monitor.password.is_empty() });
-    let state = AppState::new(settings).unwrap_or_else(|e| fail(&e));
+    let state = AppState::new(settings).await.unwrap_or_else(|e| fail(&e));
     let app = match std::env::var("SNAKE_SETTINGS_TOKEN") {
         Ok(token) => router_with_settings_token(state, &token).unwrap_or_else(|e| fail(&e)),
         Err(std::env::VarError::NotPresent) => router(state),

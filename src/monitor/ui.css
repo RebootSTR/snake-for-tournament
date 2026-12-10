@@ -109,6 +109,28 @@ button.secondary {
 #notice { margin-top: 14px; color: var(--muted); }
 .section-header { justify-content: flex-start; margin-bottom: 24px; }
 
+.appearance {
+  margin-bottom: 24px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.appearance summary { cursor: pointer; font-weight: 700; }
+.appearance form { margin-top: 14px; }
+.appearance fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.appearance-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.appearance-field { display: grid; gap: 6px; min-width: 0; }
+.color-field, .appearance-actions { display: flex; align-items: center; gap: 10px; }
+.color-field input[type="color"] { flex: 0 0 44px; padding: 4px; cursor: pointer; }
+.color-field input[type="text"] { min-width: 0; font-family: ui-monospace, monospace; }
+.appearance-actions { margin-top: 14px; gap: 16px; }
+.appearance-actions button { margin: 0; }
+.appearance-actions a { color: var(--accent); font-size: .9rem; }
+.appearance-status { color: var(--muted); font-size: .875rem; }
+.appearance-status.error { color: var(--food); }
+
 .count, .turn {
   flex: none;
   border: 1px solid var(--line);
@@ -171,6 +193,10 @@ button.secondary {
 .snake-color { flex: 0 0 10px; height: 10px; border-radius: 3px; }
 .stats { margin-left: auto; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
 .own { font-size: .7rem; font-weight: 750; color: var(--accent); }
+
+@media (max-width: 620px) {
+  .appearance-fields { grid-template-columns: 1fr; }
+}
 
 @media (max-width: 410px) {
   .shell { width: calc(100% - 28px); }

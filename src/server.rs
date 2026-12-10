@@ -9,11 +9,13 @@ use std::time::{Duration, Instant};
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use crate::api::{GameState, InfoResponse, MoveResponse};
+use crate::appearance::{Appearance, AppearanceStore};
 use crate::context::Context;
 use crate::geometry::Direction;
 use crate::monitor::{self, Monitor, Phase};
@@ -76,11 +78,16 @@ pub struct AppState {
     live: Arc<Mutex<LiveState>>,
     models: Arc<Vec<Model>>,
     monitor: Option<Arc<Monitor>>,
+    appearance: Arc<AppearanceStore>,
 }
 
 impl AppState {
     /// Состояние сервера по настройкам. Настройки уже проверены (`Settings::validate`).
-    pub fn new(settings: Settings) -> Result<Self, String> {
+    pub async fn new(settings: Settings) -> Result<Self, String> {
+        Self::with_appearance(settings, AppearanceStore::load().await)
+    }
+
+    fn with_appearance(settings: Settings, appearance: AppearanceStore) -> Result<Self, String> {
         let monitor = Monitor::new(&settings.monitor.password).map(Arc::new);
         let baseline = Arc::new(Configuration::new(settings)?);
         Ok(Self {
@@ -91,6 +98,7 @@ impl AppState {
             baseline,
             models: Arc::new(predict::library()),
             monitor,
+            appearance: Arc::new(appearance),
         })
     }
 
@@ -147,7 +155,10 @@ fn memory_key(gs: &GameState) -> String {
 }
 
 pub fn router(state: AppState) -> Router {
-    let monitoring = state.monitor.clone().map(monitor::router);
+    let monitoring = state
+        .monitor
+        .clone()
+        .map(|monitor| monitor::router(monitor, state.appearance.clone()));
     let bot = Router::new()
         .route("/", get(info))
         .route("/start", post(start))
@@ -165,18 +176,26 @@ pub fn router_with_settings_token(state: AppState, token: &str) -> Result<Router
     Ok(router(state).merge(admin))
 }
 
-/// Ответ на `GET /`: версия API и внешний вид змейки из `[appearance]`.
-async fn info(State(app): State<AppState>) -> Json<InfoResponse> {
+/// Ответ на `GET /`: версия API и сохранённый внешний вид с запасными значениями из настроек.
+async fn info(State(app): State<AppState>) -> impl IntoResponse {
     let config = app.current();
-    let look = &config.settings.appearance;
-    Json(InfoResponse {
-        apiversion: "1",
-        author: look.author.clone(),
-        color: look.color.clone(),
-        head: look.head.clone(),
-        tail: look.tail.clone(),
-        version: env!("CARGO_PKG_VERSION"),
-    })
+    let defaults = &config.settings.appearance;
+    let look = app.appearance.saved().unwrap_or_else(|| Appearance {
+        color: defaults.color.clone(),
+        head: defaults.head.clone(),
+        tail: defaults.tail.clone(),
+    });
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(InfoResponse {
+            apiversion: "1",
+            author: defaults.author.clone(),
+            color: look.color,
+            head: look.head,
+            tail: look.tail,
+            version: env!("CARGO_PKG_VERSION"),
+        }),
+    )
 }
 
 async fn start(
@@ -366,5 +385,107 @@ fn record(dir: &str, gs: &GameState, body: &[u8]) {
     });
     if let Err(err) = written {
         tracing::warn!(path = %path.display(), %err, "не удалось записать игру");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use axum::http::Request;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    fn update_appearance(password: &str, look: &Value) -> Request<Body> {
+        Request::put("/monitor/appearance")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "password": password, "appearance": look }).to_string(),
+            ))
+            .unwrap()
+    }
+
+    async fn metadata(app: &Router) -> Value {
+        let response = app
+            .clone()
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_monitor_login_can_save_the_appearance_and_it_survives_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("appearance.toml");
+        let mut settings = Settings::default();
+        settings.monitor.password = "test-password".into();
+        settings.appearance.author = "Author".into();
+        let store = AppearanceStore::load_file(path.clone()).await;
+        let app = router(AppState::with_appearance(settings.clone(), store).unwrap());
+        let initial = metadata(&app).await;
+        assert_eq!(initial["color"], settings.appearance.color);
+        let look = json!({ "color": "#44AA99", "head": "beluga", "tail": "curled" });
+
+        let response = app
+            .clone()
+            .oneshot(update_appearance("unauthorized", &look))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let invalid = json!({ "color": "#xyz", "head": "beluga", "tail": "curled" });
+        let response = app
+            .clone()
+            .oneshot(update_appearance("test-password", &invalid))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!path.exists());
+        assert_eq!(metadata(&app).await, initial);
+
+        let response = app
+            .clone()
+            .oneshot(update_appearance("test-password", &look))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved = metadata(&app).await;
+        for key in ["color", "head", "tail"] {
+            assert_eq!(saved[key], look[key]);
+        }
+        assert_eq!(saved["author"], "Author");
+        assert_eq!(saved["apiversion"], "1");
+        drop(app);
+
+        settings.monitor.password.clear();
+        let store = AppearanceStore::load_file(path).await;
+        let restarted = router(AppState::with_appearance(settings, store).unwrap());
+        assert_eq!(metadata(&restarted).await, saved);
+        let response = restarted
+            .oneshot(update_appearance("test-password", &look))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_leaves_the_served_appearance_intact() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("appearance.toml");
+        std::fs::create_dir(&path).unwrap();
+        let store = AppearanceStore::load_file(path).await;
+        let mut settings = Settings::default();
+        settings.monitor.password = "test-password".into();
+        let app = router(AppState::with_appearance(settings, store).unwrap());
+        let initial = metadata(&app).await;
+        let look = json!({ "color": "#553366", "head": "beluga", "tail": "curled" });
+        let response = app
+            .clone()
+            .oneshot(update_appearance("test-password", &look))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(metadata(&app).await, initial);
     }
 }

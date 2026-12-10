@@ -1,4 +1,5 @@
 /target
 /baselines
 /games
+/appearance.local.toml
 __pycache__/

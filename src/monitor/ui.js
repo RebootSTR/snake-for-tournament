@@ -5,6 +5,15 @@ const login = byId("login");
 const password = byId("password");
 const enter = byId("enter");
 const notice = byId("notice");
+const appearanceEditor = byId("appearance-editor");
+const appearanceForm = byId("appearance-form");
+const appearanceFields = byId("appearance-fields");
+const appearanceColor = byId("appearance-color");
+const appearancePicker = byId("appearance-picker");
+const appearanceHead = byId("appearance-head");
+const appearanceTail = byId("appearance-tail");
+const appearanceStatus = byId("appearance-status");
+const hexColor = /^#[0-9a-f]{6}$/i;
 const games = new Map();
 const palette = ["#bbf181", "#73d9ed", "#f7ba77", "#bdaaff", "#f59fb8", "#84a9ff"];
 const theme = getComputedStyle(document.documentElement);
@@ -20,7 +29,8 @@ login.addEventListener("submit", async (event) => {
   if (connection) return;
 
   const controller = new AbortController();
-  connection = controller;
+  const session = { controller, password: password.value, appearanceRequested: false };
+  connection = session;
   enter.disabled = true;
   showNotice("Подключаемся…");
 
@@ -28,7 +38,7 @@ login.addEventListener("submit", async (event) => {
     const response = await fetch("/monitor/live", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: password.value }),
+      body: JSON.stringify({ password: session.password }),
       cache: "no-store",
       signal: controller.signal,
     });
@@ -56,6 +66,10 @@ login.addEventListener("submit", async (event) => {
     controller.abort();
     connection = undefined;
     enter.disabled = false;
+    appearanceEditor.open = false;
+    appearanceFields.disabled = true;
+    appearanceForm.reset();
+    showAppearanceStatus("");
     games.clear();
     byId("games").replaceChildren();
     updateCount();
@@ -63,8 +77,59 @@ login.addEventListener("submit", async (event) => {
   }
 });
 
-byId("leave").addEventListener("click", () => connection?.abort());
-window.addEventListener("pagehide", () => connection?.abort());
+byId("leave").addEventListener("click", () => connection?.controller.abort());
+window.addEventListener("pagehide", () => connection?.controller.abort());
+
+appearanceEditor.addEventListener("toggle", () => {
+  if (appearanceEditor.open && connection && !connection.appearanceRequested) {
+    connection.appearanceRequested = true;
+    void loadAppearance(connection);
+  }
+});
+
+appearancePicker.addEventListener("input", () => { appearanceColor.value = appearancePicker.value; });
+appearanceColor.addEventListener("input", () => {
+  if (hexColor.test(appearanceColor.value)) appearancePicker.value = appearanceColor.value;
+});
+appearanceForm.addEventListener("input", () => showAppearanceStatus(""));
+
+appearanceForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const session = connection;
+  if (!session || appearanceFields.disabled) return;
+
+  appearanceFields.disabled = true;
+  showAppearanceStatus("Сохраняем…");
+  try {
+    const response = await fetch("/monitor/appearance", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        password: session.password,
+        appearance: {
+          color: appearanceColor.value,
+          head: appearanceHead.value.trim(),
+          tail: appearanceTail.value.trim(),
+        },
+      }),
+      signal: session.controller.signal,
+    });
+    const result = await response.json().catch(() => null);
+    if (connection !== session) return;
+    if (response.status === 401) {
+      showAppearanceStatus("Войдите в панель снова.", true);
+    } else if (response.ok && result) {
+      setAppearanceFields(result);
+      showAppearanceStatus("Сохранено. Arena загрузит внешний вид перед следующей игрой.");
+    } else {
+      showAppearanceStatus(result?.error ?? "Не удалось сохранить внешний вид.", true);
+    }
+  } catch {
+    if (connection === session) showAppearanceStatus("Связь с сервером потеряна.", true);
+  } finally {
+    if (connection === session) appearanceFields.disabled = false;
+  }
+});
 
 // Фрагмент остаётся в адресе для закладки. Навигационный HTTP-запрос его не передаёт.
 const linkedPassword = new URLSearchParams(window.location.hash.slice(1)).get("password");
@@ -83,6 +148,36 @@ function showDashboard(connected) {
   byId("dashboard").hidden = !connected;
   byId("session").hidden = !connected;
   (connected ? byId("leave") : password).focus();
+}
+
+function showAppearanceStatus(message, error = false) {
+  appearanceStatus.textContent = message;
+  appearanceStatus.hidden = !message;
+  appearanceStatus.classList.toggle("error", error);
+}
+
+function setAppearanceFields({ color, head, tail }) {
+  appearanceColor.value = color;
+  if (hexColor.test(color)) appearancePicker.value = color;
+  appearanceHead.value = head;
+  appearanceTail.value = tail;
+}
+
+async function loadAppearance(session) {
+  showAppearanceStatus("Загружаем внешний вид…");
+  try {
+    const response = await fetch("/", { cache: "no-store", signal: session.controller.signal });
+    if (!response.ok) throw new Error();
+    const appearance = await response.json();
+    if (connection !== session) return;
+    setAppearanceFields(appearance);
+    appearanceFields.disabled = false;
+    showAppearanceStatus("");
+  } catch {
+    if (connection !== session) return;
+    session.appearanceRequested = false;
+    showAppearanceStatus("Не удалось загрузить внешний вид. Закройте и снова откройте раздел.", true);
+  }
 }
 
 async function readEvents(body) {

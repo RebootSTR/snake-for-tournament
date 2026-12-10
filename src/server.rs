@@ -14,11 +14,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use crate::api::{GameState, InfoResponse, MoveResponse};
-use crate::brain;
 use crate::context::Context;
 use crate::geometry::Direction;
 use crate::monitor::{self, Monitor, Phase};
 use crate::predict::{self, Model, Predictor};
+use crate::rollout;
 use crate::settings::Settings;
 use crate::strategy::{self, Strategy};
 use crate::team::Team;
@@ -255,7 +255,14 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
             Some(&forecasts),
             &config.settings,
         );
-        let decision = brain::decide(&ctx, &config.strategies);
+        // Розыгрыш стратегий вперёд, если включён (`rollout.enabled`), иначе выбор по приоритету.
+        let inputs = rollout::Inputs {
+            strategies: &config.strategies,
+            models: &app.models,
+            predictor: &predictor,
+            team: &config.team,
+        };
+        let decision = rollout::decide_move(&ctx, &inputs);
         tracing::debug!(
             game = %gs.game.id,
             turn = gs.turn,

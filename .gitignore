@@ -1,3 +1,4 @@
 /target
 /baselines
 /games
+__pycache__/

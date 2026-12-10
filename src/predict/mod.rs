@@ -300,6 +300,56 @@ impl Predictor {
     pub fn tracks(&self) -> impl Iterator<Item = (&str, &Track)> {
         self.tracks.iter().map(|(id, t)| (id.as_str(), t))
     }
+
+    /// В игре была змейка из нашей команды: играем команда на команду.
+    pub fn is_team_game(&self) -> bool {
+        self.team_game
+    }
+
+    /// Стратегия-лидер змейки `id` для розыгрыша (`SPEC.md`, 3.4): модель с наибольшим весом
+    /// среди тех, что называют ход (`random` не называет). При равных весах — более простая,
+    /// а пока о змейке ничего не известно — самая простая.
+    pub fn rollout_model(&self, id: &str, models: &[Model]) -> usize {
+        let named = || {
+            models
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.is_deterministic())
+                .map(|(i, _)| i)
+        };
+        let first = named().next().unwrap_or(0);
+        let Some(track) = self.tracks.get(id) else {
+            return first;
+        };
+        let w = track.weights();
+        named().fold(first, |best, i| if w[i] > w[best] { i } else { best })
+    }
+}
+
+/// Куда пошла бы змейка `snake` в состоянии `gs`, если бы играла моделью `model`.
+/// `me` — id нашей змейки, `team` — имена нашей команды, `team_game` — игра команда на команду
+/// (`Predictor::is_team_game`): тогда модели «+team» знают напарников змейки.
+pub fn model_move(
+    gs: &GameState,
+    snake: &Battlesnake,
+    model: &Model,
+    me: &str,
+    team: &Team,
+    team_game: bool,
+    settings: &Settings,
+) -> Direction {
+    let ours = |s: &Battlesnake| s.id == me || team.contains(&s.name);
+    let mates = if team_game && model.team_aware {
+        teammates(gs, snake, &ours)
+    } else {
+        Team::default()
+    };
+    let view = as_seen_by(gs, snake);
+    let ctx = Context::build(&view, Instant::now(), &mates, None, settings);
+    match model.guess(&ctx) {
+        Guess::Move(dir) => dir,
+        Guess::Spread(p) => Direction::ALL[argmax(&p)],
+    }
 }
 
 /// Напарники змейки `snake` в игре команда на команду: змейки её стороны. `ours` отличает

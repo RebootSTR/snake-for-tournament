@@ -30,6 +30,7 @@ pub struct Settings {
     pub survive: SurviveSettings,
     pub forecast: ForecastSettings,
     pub predict: PredictSettings,
+    pub rollout: RolloutSettings,
     pub appearance: AppearanceSettings,
     pub record: RecordSettings,
     pub monitor: MonitorSettings,
@@ -213,6 +214,34 @@ pub struct RecordSettings {
     pub games_dir: String,
 }
 
+/// Розыгрыш стратегий на несколько ходов вперёд (`SPEC.md`, разделы 3.4 и 3.5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RolloutSettings {
+    /// Выбирать стратегию розыгрышем. Выключено — обычный выбор по приоритету.
+    pub enabled: bool,
+    /// На сколько ходов вперёд разыгрывать.
+    pub depth: u32,
+    /// Оценка позиции в конце розыгрыша: очки за клетку нашей территории,
+    pub territory_weight: f64,
+    /// за клетку длины сверх самой длинной соседки (меньше — штраф),
+    pub length_weight: f64,
+    /// за единицу здоровья.
+    pub health_weight: f64,
+}
+
+impl Default for RolloutSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            depth: 5,
+            territory_weight: 1.0,
+            length_weight: 2.0,
+            health_weight: 0.05,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MonitorSettings {
@@ -267,6 +296,11 @@ impl Settings {
             1.0,
             95.0,
         )?;
+        let r = &self.rollout;
+        range("rollout.depth", r.depth as f64, 1.0, 20.0)?;
+        range("rollout.territory_weight", r.territory_weight, 0.0, 1000.0)?;
+        range("rollout.length_weight", r.length_weight, 0.0, 1000.0)?;
+        range("rollout.health_weight", r.health_weight, 0.0, 1000.0)?;
         if self.time.game_memory_minutes == 0 {
             return Err("time.game_memory_minutes: нужна хотя бы 1 минута".into());
         }

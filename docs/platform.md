@@ -37,11 +37,13 @@
 
 ## REST API Arena
 
-Передавайте токен в заголовке `Authorization: Bearer <токен>` при запросах к `https://arena.battlesnake.com/api`. `GET /api/me` проверяет авторизацию. Для создания игры токену нужно разрешение `games.create`. У аккаунта должен быть связанный GitHub или подтверждённый email. Для чтения статусов и кадров нужно `games.read`. [Исходники API игр](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/routes/api/games.rs), [проверка аккаунта](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/models/user.rs#L283)
+Передавайте токен в заголовке `Authorization: Bearer <токен>` при запросах к `https://arena.battlesnake.com/api`. `GET /api/me` возвращает профиль при наличии `profile.read`. Для создания игры токену нужно разрешение `games.create`. У аккаунта должен быть связанный GitHub или подтверждённый email. Для чтения статусов и кадров нужно `games.read`. [Исходники API игр](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/routes/api/games.rs), [проверка аккаунта](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/models/user.rs#L283)
 
 | Запрос | Результат |
 | --- | --- |
-| `GET /api/snakes` | Змейки аккаунта, доступные токену |
+| `GET /api/snakes` | Змейки аккаунта. Для списка нужен `snakes.read`, для поля `url` нужен `snake.url.read` на змейку |
+| `POST /api/snakes` | Создаёт змейку из `name` и `url` с разрешением `snakes.create` |
+| `PUT /api/snakes/{id}` | Обновляет URL змейки из поля `url` с разрешением `snake.url.write` |
 | `GET /api/leaderboards` | Таблицы с UUID, типом игры, размером поля и числом участников |
 | `GET /api/leaderboards/{id}/rankings` | До 100 ранжированных участников в `ranked` и участники калибровки в `placement` |
 | `POST /api/games` | Создаёт игру и возвращает её UUID и статус |
@@ -49,7 +51,7 @@
 | `POST /api/games/status` | Статусы для массива `game_ids`, до 500 UUID за запрос |
 | `GET /api/games/{id}/details` | Игроки, победитель и кадры. При ничьей за первое место `winner` равен `null` |
 
-Для Standard 11×11 передайте в `POST /api/games` объект с полями `snakes` (массив UUID), `board: "11x11"` и `game_type: "standard"`. Чужих публичных змеек можно включать напрямую. Arena проверяет, что каждая змейка доступна аккаунту и активна. В рейтинге могут быть приватные и выведенные из игры змейки. Публичный каталог `/snakes?page=0` позволяет отобрать соперников и исключить помеченных `Retired`. [Проверка состава в исходниках](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/models/battlesnake.rs#L131)
+Для Standard 11×11 передайте в `POST /api/games` JSON с полями `snakes` (массив из 1–4 UUID), `board` со значением `"11x11"` и `game_type` со значением `"standard"`. Чужих публичных змеек можно включать напрямую. Arena проверяет, что каждая змейка доступна аккаунту и активна. В рейтинге могут быть приватные и выведенные из игры змейки. Публичный каталог `/snakes?page=0` позволяет отобрать соперников и исключить помеченных `Retired`. [Проверка состава в исходниках](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/models/battlesnake.rs#L131)
 
 В исходниках лимит создания игр по умолчанию составляет 40 попыток за 10 минут на аккаунт. Веб-форма и REST API используют общий счётчик. При HTTP 429 соблюдайте `Retry-After`. Общие лимиты запросов опубликованы отдельно. [Настройки Arena](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/config.rs#L505), [API & Rate Limits](https://arena.battlesnake.com/rate-limits)
 

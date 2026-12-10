@@ -6,6 +6,8 @@
 //! - `strategy` — стратегии, каждая со своей проверкой (`check.rs`) и ходом (`play.rs`);
 //! - `brain` — выбор стратегии и хода;
 //! - `predict` — прогноз ходов других змеек по их прошлым ходам;
+//! - `rollout` — розыгрыш стратегий на несколько ходов вперёд и выбор лучшей;
+//! - `sim` — симулятор правил Standard для розыгрышей вперёд;
 //! - `team` — имена змеек нашей команды (напарников не трогаем, пока на поле есть враги);
 //! - `server` — HTTP-эндпоинты;
 //! - `settings` — все настройки, которые можно крутить (`settings.toml`).
@@ -17,8 +19,10 @@ pub mod geometry;
 pub mod grid;
 mod monitor;
 pub mod predict;
+pub mod rollout;
 pub mod server;
 pub mod settings;
+pub mod sim;
 pub mod strategy;
 pub mod team;
 

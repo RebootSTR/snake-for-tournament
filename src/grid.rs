@@ -113,6 +113,65 @@ pub fn count_reachable(dist: &[u16]) -> usize {
     dist.iter().filter(|&&d| d != UNREACHABLE).count()
 }
 
+/// Территория каждой змейки (`SPEC.md`, раздел 3.5): сколько клеток она займёт раньше всех,
+/// если все змейки одновременно пойдут во все стороны. Индекс — как в `board.snakes`.
+///
+/// Клетки тел освобождаются по мере ухода хвостов (никто не ест). Если до клетки дошли
+/// одновременно, она достаётся самой длинной из пришедших, а при равной длине — никому.
+/// Дальше змейка расходится только из своих клеток. Клетки голов не считаются.
+pub fn territory(board: &Board) -> Vec<usize> {
+    let grid = Grid::build(board, |_| 0);
+    let lengths: Vec<usize> = board.snakes.iter().map(|s| s.body.len()).collect();
+    let mut time = vec![UNREACHABLE; grid.cells()];
+    // Владелец клетки и длина самой длинной змейки, которая пришла в неё первой.
+    let mut owner: Vec<Option<usize>> = vec![None; grid.cells()];
+    let mut best_len = vec![0usize; grid.cells()];
+    let mut frontier = Vec::new();
+    for (si, s) in board.snakes.iter().enumerate() {
+        if let Some(i) = grid.index(s.head) {
+            time[i] = 0;
+            owner[i] = Some(si);
+            best_len[i] = lengths[si];
+            frontier.push(i);
+        }
+    }
+    let mut count = vec![0; board.snakes.len()];
+    let mut t = 0u16;
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for &c in &frontier {
+            let Some(si) = owner[c] else { continue };
+            for n in grid.coord(c).neighbors() {
+                let Some(ni) = grid.index(n) else { continue };
+                if grid.free_after[ni] > t + 1 {
+                    continue;
+                }
+                if time[ni] == UNREACHABLE {
+                    time[ni] = t + 1;
+                    owner[ni] = Some(si);
+                    best_len[ni] = lengths[si];
+                    next.push(ni);
+                } else if time[ni] == t + 1 && owner[ni] != Some(si) {
+                    if lengths[si] > best_len[ni] {
+                        owner[ni] = Some(si);
+                        best_len[ni] = lengths[si];
+                    } else if lengths[si] == best_len[ni] {
+                        owner[ni] = None;
+                    }
+                }
+            }
+        }
+        for &c in &next {
+            if let Some(si) = owner[c] {
+                count[si] += 1;
+            }
+        }
+        frontier = next;
+        t += 1;
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +227,39 @@ mod tests {
         );
         let grid = Grid::build(&gs.board, |_| 0);
         assert_eq!(grid.reachable_area(Coord::new(1, 0), 1), 2);
+    }
+
+    #[test]
+    fn territory_splits_by_who_comes_first_and_ties_go_to_the_longer() {
+        // Коридор 7x1, головы на краях. Клетки 1–2 наши, 4–5 соперника, средняя 3 — ничья.
+        let corridor = |op_len: usize| {
+            state(
+                7,
+                1,
+                snake("me", &[(0, 0)], 90),
+                vec![snake("op", &vec![(6, 0); op_len], 90)],
+                &[],
+            )
+        };
+        assert_eq!(territory(&corridor(1).board), [2, 2], "равная длина");
+        assert_eq!(
+            territory(&corridor(3).board),
+            [2, 3],
+            "длиннее — забирает ничью"
+        );
+    }
+
+    #[test]
+    fn territory_does_not_pass_through_contested_cells() {
+        // Соперник той же длины стоит в двух клетках от нас: клетка между нами ничья,
+        // и всё, что за ним, — его, хотя заливка от нас дошла бы до конца коридора.
+        let gs = state(
+            7,
+            1,
+            snake("me", &[(0, 0)], 90),
+            vec![snake("op", &[(2, 0)], 90)],
+            &[],
+        );
+        assert_eq!(territory(&gs.board), [0, 4]);
     }
 }

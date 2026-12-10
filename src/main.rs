@@ -4,13 +4,14 @@
 //! - `PORT` — порт (по умолчанию 8000);
 //! - `RUST_LOG` — уровень логов (`info` по умолчанию, `debug` покажет каждый ход);
 //! - `SNAKE_SETTINGS` — другой файл настроек вместо `settings.toml`;
+//! - `SNAKE_SETTINGS_TOKEN` — секрет для API загрузки настроек на каждый следующий матч;
 //! - `SNAKE_SET="раздел.имя=значение; …"` — переопределить отдельные настройки;
 //! - `SNAKE_STRATEGIES`, `SNAKE_TEAM`, `SNAKE_FORECAST` — короткие переопределения
 //!   `strategies.enabled`, `team.names` и `forecast` (их используют скрипты).
 
 use std::io::IsTerminal;
 
-use snake_battle::server::{AppState, router};
+use snake_battle::server::{AppState, router, router_with_settings_token};
 use snake_battle::settings;
 use tracing_subscriber::EnvFilter;
 
@@ -31,13 +32,18 @@ async fn main() {
     let (settings, source) = settings::load_from_env().unwrap_or_else(|e| fail(&e));
     let summary = serde_json::to_string(&settings).unwrap_or_default();
     let state = AppState::new(settings).unwrap_or_else(|e| fail(&e));
+    let app = match std::env::var("SNAKE_SETTINGS_TOKEN") {
+        Ok(token) => router_with_settings_token(state, &token).unwrap_or_else(|e| fail(&e)),
+        Err(std::env::VarError::NotPresent) => router(state),
+        Err(_) => fail("SNAKE_SETTINGS_TOKEN должен быть строкой"),
+    };
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
         .await
         .unwrap_or_else(|e| fail(&format!("не удалось занять порт {port}: {e}")));
     tracing::info!(port, settings = %source, "сервер запущен");
     tracing::info!("настройки: {summary}");
-    axum::serve(listener, router(state))
+    axum::serve(listener, app)
         .await
         .unwrap_or_else(|e| fail(&format!("сервер упал: {e}")));
 }

@@ -1,0 +1,141 @@
+use std::fmt::Display;
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use axum::routing::get;
+use axum::{Json, Router};
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
+use toml::Table;
+
+use super::{AppState, Configuration};
+use crate::settings::Settings;
+
+pub(super) fn router(state: AppState, token: &str) -> Result<Router, String> {
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("SNAKE_SETTINGS_TOKEN: нужно 64 шестнадцатеричных символа".into());
+    }
+
+    Ok(Router::new()
+        .route("/admin/settings", get(current).put(update).delete(reset))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .route_layer(middleware::from_fn_with_state(token.to_owned(), authorize))
+        .with_state(state))
+}
+
+async fn authorize(
+    State(token): State<String>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let supplied = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|header| header.as_bytes().strip_prefix(b"Bearer "))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if !bool::from(token.as_bytes().ct_eq(supplied)) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(next.run(request).await)
+}
+
+async fn current(State(app): State<AppState>) -> Json<Value> {
+    response(&app.current())
+}
+
+async fn update(
+    State(app): State<AppState>,
+    body: Bytes,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let text = std::str::from_utf8(&body).map_err(invalid_settings)?;
+    let settings = apply_revision(&app.baseline.settings, text).map_err(invalid_settings)?;
+    let config = Configuration::new(settings).map_err(invalid_settings)?;
+    Ok(response(&app.activate(config)))
+}
+
+async fn reset(State(app): State<AppState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let config = Configuration::new(app.baseline.settings.clone()).map_err(invalid_settings)?;
+    Ok(response(&app.activate(config)))
+}
+
+fn response(config: &Configuration) -> Json<Value> {
+    Json(json!({ "revision": config.revision, "settings": config.settings }))
+}
+
+fn invalid_settings(error: impl Display) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({ "error": error.to_string() })),
+    )
+}
+
+fn apply_revision(baseline: &Settings, text: &str) -> Result<Settings, String> {
+    let revision: Table = text.parse::<Table>().map_err(|error| error.to_string())?;
+    let mut merged = Table::try_from(baseline).map_err(|error| error.to_string())?;
+    merge(&mut merged, revision);
+    let settings: Settings = merged
+        .try_into()
+        .map_err(|error: toml::de::Error| error.to_string())?;
+    // Путь для записи сырых запросов задаётся при запуске сервера.
+    if settings.record != baseline.record {
+        return Err("record.games_dir можно менять только при запуске сервера".into());
+    }
+    settings.validate()?;
+    Ok(settings)
+}
+
+fn merge(base: &mut Table, revision: Table) {
+    for (key, value) in revision {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base_section)), toml::Value::Table(revision_section)) => {
+                merge(base_section, revision_section);
+            }
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_inherits_startup_values_and_rejects_invalid_settings() {
+        let mut baseline = Settings::default();
+        baseline.team.names = vec!["partner".into()];
+        baseline.eat.health_margin = 17;
+        let settings = apply_revision(&baseline, "[eat]\nlength_lead = 3").unwrap();
+        assert_eq!(settings.eat.length_lead, 3);
+        assert_eq!(settings.eat.health_margin, 17);
+        assert_eq!(settings.team, baseline.team);
+        assert!(apply_revision(&baseline, "[eat]\nunknown = 3").is_err());
+        assert!(apply_revision(&baseline, "[time]\nbudget_percent = 100").is_err());
+        assert!(apply_revision(&baseline, "[record]\ngames_dir = 'other'").is_err());
+    }
+
+    #[test]
+    fn revisions_apply_to_new_games_and_retries_reuse_the_revision() {
+        let baseline = Settings::default();
+        let app = AppState::new(baseline.clone()).unwrap();
+        let first = app.game("first/snake".into());
+        let changed = apply_revision(&baseline, "[eat]\nlength_lead = 3").unwrap();
+        for _ in 0..2 {
+            let config = app.activate(Configuration::new(changed.clone()).unwrap());
+            assert_eq!(config.revision, 1);
+        }
+        assert_eq!(app.game("first/snake".into()).config.revision, 0);
+        assert_eq!(app.game("second/snake".into()).config.revision, 1);
+        assert_eq!(
+            app.activate(Configuration::new(baseline).unwrap()).revision,
+            2
+        );
+        assert_eq!(app.finish_game("second/snake").config.revision, 1);
+        assert_eq!(app.game("third/snake".into()).config.revision, 2);
+        assert_eq!(first.config.revision, 0);
+    }
+}

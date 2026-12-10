@@ -55,6 +55,32 @@ scripts/arena.sh
 - Replit MCP позволяет публиковать проект по команде из MCP-клиента после авторизации OAuth. [Replit MCP](https://docs.replit.com/platforms/mcp-server)
 - Для автодеплоя из GitHub после успешного CI есть Railway с настройкой Wait for CI. Для постоянной работы сервиса оставляем Serverless выключенным. [Автодеплой Railway](https://docs.railway.com/deployments/github-autodeploys#wait-for-ci) · [Serverless](https://docs.railway.com/deployments/serverless)
 
+## Настройки для экспериментов без публикации кода
+
+Один раз опубликуйте версию сервера с этим API. Сгенерируйте ключ командой `openssl rand -hex 32` и добавьте его в Replit **Publishing → Adjust settings → Deployment secrets** под именем `SNAKE_SETTINGS_TOKEN`. Без этого секрета маршрут `/admin/settings` отсутствует. Для следующих экспериментов достаточно HTTPS-запроса.
+
+Сохраните нужные изменения в локальном `experiment.toml`, например:
+
+```toml
+[eat]
+length_lead = 3
+```
+
+Задайте `SNAKE_SETTINGS_TOKEN` в локальной оболочке тем же значением и отправьте файл:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$SNAKE_SETTINGS_TOKEN" |
+  curl --fail-with-body --silent --show-error --header @- \
+    --request PUT --header 'Content-Type: application/toml' \
+    --data-binary @experiment.toml \
+    https://snake-for-tournament.replit.app/admin/settings
+```
+
+- `PUT /admin/settings` применяет TOML поверх настроек, загруженных при старте сервера, включая переопределения `SNAKE_*`. Укажите все параметры текущего эксперимента. Настройку `record.games_dir` задаёт оператор при запуске.
+- `GET /admin/settings` показывает действующую ревизию и настройки. `DELETE /admin/settings` возвращает настройки запуска. Для обоих запросов нужен тот же заголовок `Authorization`.
+- Новая конфигурация применяется к следующим матчам. Начатый матч использует свою ревизию. Номер ревизии есть в логах `start` и `end`.
+- Ошибка проверки даёт HTTP 422 и сохраняет действующую конфигурацию. Повтор той же конфигурации сохраняет номер ревизии. После перезапуска сервера снова действуют настройки запуска, ревизия 0.
+
 ## Задержки
 
 - В бюджет `game.timeout` (500 мс) входит **сетевая задержка** в обе стороны.

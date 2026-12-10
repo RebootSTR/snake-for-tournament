@@ -14,7 +14,9 @@ const appearanceHead = byId("appearance-head");
 const appearanceTail = byId("appearance-tail");
 const appearanceStatus = byId("appearance-status");
 const hexColor = /^#[0-9a-f]{6}$/i;
+const gameTimeoutMs = 3000;
 const games = new Map();
+const dirtyGames = new Set();
 const palette = ["#bbf181", "#73d9ed", "#f7ba77", "#bdaaff", "#f59fb8", "#84a9ff"];
 const theme = getComputedStyle(document.documentElement);
 const boardColor = theme.getPropertyValue("--board").trim();
@@ -22,7 +24,6 @@ const gridColor = theme.getPropertyValue("--grid").trim();
 const foodColor = theme.getPropertyValue("--food").trim();
 const hazardColor = theme.getPropertyValue("--hazard").trim();
 let connection;
-let paintQueued = false;
 
 login.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -70,9 +71,11 @@ login.addEventListener("submit", async (event) => {
     appearanceFields.disabled = true;
     appearanceForm.reset();
     showAppearanceStatus("");
-    games.clear();
-    byId("games").replaceChildren();
-    updateCount();
+    for (const game of games.values()) {
+      if (game.timer === undefined) continue;
+      stopGameTimer(game);
+      setGameStatus(game, "Нет связи");
+    }
     showDashboard(false);
   }
 });
@@ -145,7 +148,8 @@ function showNotice(message) {
 
 function showDashboard(connected) {
   byId("gate").hidden = connected;
-  byId("dashboard").hidden = !connected;
+  byId("dashboard").hidden = !connected && games.size === 0;
+  appearanceEditor.hidden = !connected;
   byId("session").hidden = !connected;
   (connected ? byId("leave") : password).focus();
 }
@@ -207,34 +211,48 @@ async function readEvents(body) {
 }
 
 function updateGame(phase, state) {
-  const id = state.game.id;
-  const previous = games.get(id);
-  if (phase === "end") {
-    if (previous && state.turn >= previous.state.turn) {
-      previous.card.remove();
-      games.delete(id);
-      updateCount();
-    }
-    return;
-  }
-  if (phase !== "start" && phase !== "move") return;
+  if (phase !== "start" && phase !== "move" && phase !== "end") return;
 
-  const match = previous ?? createGame(state);
+  const match = games.get(state.game.id) ?? createGame(state);
   match.own.add(state.you.id);
-  if (state.turn > match.state.turn || (state.turn === match.state.turn && phase === "move")) {
+  if (phase === "end" && state.turn >= match.state.turn) {
     match.state = state;
+    match.ended = true;
+    stopGameTimer(match);
+  } else if (!match.ended && state.turn >= match.state.turn && phase !== "end") {
+    if (state.turn > match.state.turn || phase === "move") match.state = state;
+    stopGameTimer(match);
+    setGameStatus(match, "В игре");
+    match.timer = setTimeout(() => {
+      match.timer = undefined;
+      setGameStatus(match, "Проигрыш", "loss");
+    }, gameTimeoutMs);
   }
-  match.dirty = true;
-  if (paintQueued) return;
-  paintQueued = true;
-  requestAnimationFrame(() => {
-    paintQueued = false;
-    for (const game of games.values()) {
-      if (!game.dirty) continue;
-      renderGame(game);
-      game.dirty = false;
-    }
-  });
+  if (match.ended) {
+    const survivors = match.state.board.snakes;
+    const won = survivors.length === 1 && match.own.has(survivors[0].id);
+    setGameStatus(match, won ? "Победа" : "Проигрыш", won ? "win" : "loss");
+  }
+  const schedulePaint = dirtyGames.size === 0;
+  dirtyGames.add(match);
+  if (schedulePaint) {
+    requestAnimationFrame(() => {
+      for (const game of dirtyGames) renderGame(game);
+      dirtyGames.clear();
+    });
+  }
+}
+
+function stopGameTimer(game) {
+  clearTimeout(game.timer);
+  game.timer = undefined;
+}
+
+function setGameStatus(game, message, result) {
+  if (game.status.textContent === message) return;
+  game.status.textContent = message;
+  if (result) game.status.dataset.result = result;
+  else delete game.status.dataset.result;
 }
 
 function createGame(state) {
@@ -252,16 +270,18 @@ function createGame(state) {
 
   // A match may reference this server through several snakes. Keep one card per game.
   const game = {
-    card,
     state,
     own: new Set(),
+    ended: false,
+    timer: undefined,
     colors: new Map([[state.you.id, palette[0]]]),
     canvas: card.querySelector("canvas"),
     roster: card.querySelector(".roster"),
+    status: card.querySelector(".match-status"),
     turn: card.querySelector(".turn"),
   };
   games.set(id, game);
-  byId("games").append(card);
+  byId("games").prepend(card);
   updateCount();
   return game;
 }

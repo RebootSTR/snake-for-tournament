@@ -426,7 +426,7 @@ mod tests {
         let app = router(AppState::with_appearance(settings.clone(), store).unwrap());
         let initial = metadata(&app).await;
         assert_eq!(initial["color"], settings.appearance.color);
-        let look = json!({ "color": "#44AA99", "head": "beluga", "tail": "curled" });
+        let look = json!({ "color": "#54c0b3", "head": "bee", "tail": "bolt" });
 
         let response = app
             .clone()
@@ -486,6 +486,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let response: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(response["error"].as_str().unwrap().contains("файл"));
         assert_eq!(metadata(&app).await, initial);
     }
 }

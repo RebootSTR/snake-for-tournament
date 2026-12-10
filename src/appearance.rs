@@ -6,8 +6,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use sqlx::Connection;
 use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::{Connection, Executor, Row};
 use tokio::sync::Mutex;
 
 const DEFAULT_FILE: &str = "appearance.local.toml";
@@ -92,7 +92,7 @@ impl AppearanceStore {
             let _guard = self.writes.lock().await;
             self.storage.write(&appearance).await.map_err(|error| {
                 tracing::warn!(%error, "не удалось сохранить внешний вид");
-                "Не удалось записать внешний вид. Попробуйте ещё раз."
+                self.storage.write_error(error.as_ref())
             })?;
             *self
                 .saved
@@ -119,6 +119,9 @@ enum Storage {
 impl Storage {
     fn from_env() -> Self {
         match std::env::var("DATABASE_URL") {
+            Ok(url) if url.trim().is_empty() => {
+                Self::Unavailable("Проверьте строку подключения DATABASE_URL.")
+            }
             Ok(url) => match url.parse::<PgConnectOptions>() {
                 // Каждое чтение и запись используют своё короткое подключение.
                 Ok(options) => Self::Postgres(Box::new(options.statement_cache_capacity(0))),
@@ -148,16 +151,29 @@ impl Storage {
                 Err(error) => return Err(format!("{}: {error}", path.display()).into()),
             },
             Self::Postgres(options) => {
-                let columns = tokio::time::timeout(DATABASE_TIMEOUT, async {
-                    let mut connection = connect(options).await?;
-                    sqlx::query_as::<_, (String, String, String)>(
-                        "SELECT color, head, tail FROM snake_appearance WHERE id = 1",
-                    )
-                    .fetch_optional(&mut connection)
-                    .await
+                tokio::time::timeout(DATABASE_TIMEOUT, async {
+                    let mut connection = PgConnection::connect_with(options).await?;
+                    // Для запроса без параметров достаточно простого протокола PostgreSQL.
+                    let row = connection
+                        .fetch_optional(
+                            "SELECT color, head, tail FROM snake_appearance WHERE id = 1",
+                        )
+                        .await;
+                    match row {
+                        Ok(row) => row
+                            .map(|row| {
+                                Ok(Appearance {
+                                    color: row.try_get("color")?,
+                                    head: row.try_get("head")?,
+                                    tail: row.try_get("tail")?,
+                                })
+                            })
+                            .transpose(),
+                        Err(error) if has_sqlstate(&error, "42P01") => Ok(None),
+                        Err(error) => Err(error),
+                    }
                 })
-                .await??;
-                columns.map(|(color, head, tail)| Appearance { color, head, tail })
+                .await??
             }
             Self::Unavailable(reason) => return Err((*reason).into()),
         };
@@ -179,23 +195,44 @@ impl Storage {
             }
             Self::Postgres(options) => {
                 tokio::time::timeout(DATABASE_TIMEOUT, async {
-                    let mut connection = connect(options).await?;
-                    sqlx::query(
-                        "INSERT INTO snake_appearance (id, color, head, tail) VALUES (1, $1, $2, $3)
-                         ON CONFLICT (id) DO UPDATE
-                         SET color = EXCLUDED.color, head = EXCLUDED.head, tail = EXCLUDED.tail",
-                    )
-                    .bind(&appearance.color)
-                    .bind(&appearance.head)
-                    .bind(&appearance.tail)
-                    .execute(&mut connection)
-                    .await
+                    let mut connection = PgConnection::connect_with(options).await?;
+                    match upsert(&mut connection, appearance).await {
+                        Err(error) if has_sqlstate(&error, "42P01") => {
+                            connection
+                                .execute(
+                                    "CREATE TABLE IF NOT EXISTS snake_appearance (
+                                     id integer PRIMARY KEY CHECK (id = 1),
+                                     color text NOT NULL,
+                                     head text NOT NULL,
+                                     tail text NOT NULL
+                                 )",
+                                )
+                                .await?;
+                            upsert(&mut connection, appearance).await
+                        }
+                        result => result,
+                    }
                 })
                 .await??;
             }
             Self::Unavailable(reason) => return Err((*reason).into()),
         }
         Ok(())
+    }
+
+    fn write_error(&self, error: &(dyn std::error::Error + 'static)) -> &'static str {
+        if matches!(self, Self::Postgres(_)) {
+            if error.is::<tokio::time::error::Elapsed>() {
+                return "База данных не ответила вовремя. Попробуйте ещё раз.";
+            }
+            if let Some(error) = error.downcast_ref::<sqlx::Error>()
+                && (has_sqlstate(error, "42501") || has_sqlstate(error, "25006"))
+            {
+                return "Нет прав на запись внешнего вида в базе данных.";
+            }
+            return "Не удалось сохранить внешний вид в PostgreSQL. Проверьте подключение и журнал сервера.";
+        }
+        "Не удалось записать файл внешнего вида. Проверьте права на запись и журнал сервера."
     }
 }
 
@@ -212,17 +249,30 @@ fn write_file(path: &Path, text: &str) -> io::Result<()> {
     Ok(())
 }
 
-async fn connect(options: &PgConnectOptions) -> Result<PgConnection, sqlx::Error> {
-    let mut connection = PgConnection::connect_with(options).await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS snake_appearance (
-             id integer PRIMARY KEY CHECK (id = 1),
-             color text NOT NULL,
-             head text NOT NULL,
-             tail text NOT NULL
-         )",
+fn has_sqlstate(error: &sqlx::Error, code: &str) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .as_deref()
+        == Some(code)
+}
+
+async fn upsert(connection: &mut PgConnection, appearance: &Appearance) -> Result<(), sqlx::Error> {
+    // Удерживаем одно серверное подключение между Parse и Bind через пулер PostgreSQL.
+    let mut transaction = connection.begin().await?;
+    let result = sqlx::query(
+        "INSERT INTO snake_appearance (id, color, head, tail) VALUES (1, $1, $2, $3)
+         ON CONFLICT (id) DO UPDATE
+         SET color = EXCLUDED.color, head = EXCLUDED.head, tail = EXCLUDED.tail",
     )
-    .execute(&mut connection)
-    .await?;
-    Ok(connection)
+    .bind(&appearance.color)
+    .bind(&appearance.head)
+    .bind(&appearance.tail)
+    .execute(&mut *transaction)
+    .await;
+    if let Err(error) = result {
+        transaction.rollback().await?;
+        return Err(error);
+    }
+    transaction.commit().await
 }

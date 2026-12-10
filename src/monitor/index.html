@@ -94,8 +94,8 @@
       </details>
 
       <header class="section-header">
-        <h1>Текущие игры</h1>
-        <span id="game-count" class="count" aria-label="Количество текущих игр">0</span>
+        <h1>Игры</h1>
+        <span id="game-count" class="count" aria-label="Количество показанных игр">0</span>
       </header>
       <div id="empty" class="empty" role="status">
         <strong>Ждём следующий ход</strong>
@@ -112,7 +112,10 @@
           <h2 class="match-title"></h2>
           <p class="match-meta"></p>
         </div>
-        <span class="turn"></span>
+        <div class="match-state">
+          <strong class="match-status" role="status"></strong>
+          <span class="turn"></span>
+        </div>
       </div>
       <canvas class="board"></canvas>
       <ul class="roster" aria-label="Змейки на поле"></ul>

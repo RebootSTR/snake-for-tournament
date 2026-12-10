@@ -170,6 +170,10 @@ button.secondary {
 
 .match-header { margin-bottom: 14px; }
 .match-details { min-width: 0; }
+.match-state { display: grid; justify-items: end; gap: 4px; flex: none; }
+.match-status { color: var(--muted); font-size: .85rem; }
+.match-status[data-result="win"] { color: var(--accent); }
+.match-status[data-result="loss"] { color: var(--food); }
 
 .match-title, .match-meta, .snake-name {
   overflow: hidden;

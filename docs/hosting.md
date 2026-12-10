@@ -77,9 +77,11 @@ printf 'Authorization: Bearer %s\n' "$SNAKE_SETTINGS_TOKEN" |
 
 ## Хранение внешнего вида
 
-Подключите PostgreSQL через **Database** в проекте Replit. При публикации бот берёт `DATABASE_URL` из окружения и создаёт таблицу `snake_appearance`. Она хранит цвет, голову и хвост, выбранные в `/monitor`. Сохранённые значения остаются в той же production-базе при перезапуске и повторной публикации. [Базы разработки и публикации](https://docs.replit.com/features/data-and-storage/development-and-production)
+Подключите PostgreSQL через **Database** в проекте Replit. Бот берёт `DATABASE_URL` из окружения и при первом сохранении создаёт таблицу `snake_appearance`, если её ещё нет. Она хранит цвет, голову и хвост, выбранные в `/monitor`. Сохранённые значения остаются в той же production-базе при перезапуске и повторной публикации. [Базы разработки и публикации](https://docs.replit.com/features/data-and-storage/development-and-production)
 
 Опубликованное приложение без подключения к базе покажет ошибку при сохранении. Replit создаёт новый снимок приложения при повторной публикации, поэтому для локальных запусков используется отдельный файл, а для опубликованной версии требуется база. [Публикация в Replit](https://docs.replit.com/learn/projects-and-artifacts/replit-deployments#how-it-works)
+
+При ошибке записи проверьте лог `не удалось сохранить внешний вид` в опубликованном приложении. По нему можно отличить ошибку подключения от ошибки SQL. У роли подключения должны быть права чтения и записи таблицы, а для её первого создания нужны права создания таблиц в схеме. В **Database → Production** проверьте, что приложение подключено к нужной базе. [Как проверить подключение](https://docs.replit.com/features/data-and-storage/development-and-production#find-which-database-your-app-uses)
 
 ## Задержки
 

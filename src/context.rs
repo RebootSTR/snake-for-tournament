@@ -34,8 +34,6 @@ pub enum Danger {
     /// Рядом с клеткой голова напарника: встретимся — он погибнет или погибнем оба.
     /// Нам это не грозит, но своих стараемся не убивать (см. `crate::team`).
     AllyRisk,
-    /// Клетка — хвост соперника, который останется на месте, если тот поест.
-    TailRisk,
     /// Возможно столкновение голов с соперником той же длины.
     HeadDraw,
     /// Возможно столкновение голов с более длинным соперником.
@@ -48,10 +46,8 @@ pub enum Danger {
 pub struct MoveInfo {
     pub dir: Direction,
     pub target: Coord,
-    /// Ход не ведёт к гарантированной смерти: клетка на поле и свободна (если никто не поест).
+    /// Клетка на поле и освободится к моменту хода.
     pub legal: bool,
-    /// Клетка — хвост соперника, который не уйдёт, если тот поест в этот ход.
-    pub tail_risk: bool,
     /// Кто ещё может прийти в клетку, среди **всех** змеек, включая напарников.
     pub contest: Contest,
     /// Рядом с клеткой голова напарника (только пока действует «мир», см. `Context::allies`).
@@ -73,8 +69,6 @@ impl MoveInfo {
             Danger::HeadLoss
         } else if self.contest == Contest::Equal {
             Danger::HeadDraw
-        } else if self.tail_risk {
-            Danger::TailRisk
         } else if self.ally_risk {
             Danger::AllyRisk
         } else {
@@ -157,12 +151,12 @@ impl<'a> Context<'a> {
         let can_eat_now = |s: &Battlesnake| board.food.iter().any(|f| f.is_adjacent(s.head));
         let is_me = |i: usize| board.snakes[i].id == me.id;
 
-        // Оптимистичная сетка (никто не ест) — для проверки гарантированной смерти.
+        // Сетка для тактики: учитывает, когда уходят уже занятые сегменты.
         let optimistic = Grid::build(board, |_| 0);
-        // Осторожная: соперники рядом с едой могут вырасти, и их хвост задержится.
+        // При возможной еде сегменты за уходящим хвостом освобождаются позже.
         let opp_delay = |i: usize| u16::from(!is_me(i) && can_eat_now(&board.snakes[i]));
         let grid = Grid::build(board, opp_delay);
-        // Если мы сами съедим еду, наш хвост тоже задержится на ход.
+        // Для хода на еду учитываем и собственный рост.
         let grid_if_we_eat = Grid::build(board, |i| opp_delay(i) + u16::from(is_me(i)));
 
         // Может ли голова змейки `o` прийти в клетку `target` в этот ход. Без прогноза — всегда
@@ -178,7 +172,6 @@ impl<'a> Context<'a> {
             let target = me.head.step(dir);
             let legal = optimistic.passable_at(target, 1);
             let eats = board.food.contains(&target);
-            let tail_risk = legal && !grid.passable_at(target, 1);
             let contest = others
                 .iter()
                 .filter(|o| may_enter(o, target))
@@ -200,7 +193,6 @@ impl<'a> Context<'a> {
                 dir,
                 target,
                 legal,
-                tail_risk,
                 contest,
                 ally_risk,
                 eats,
@@ -414,8 +406,8 @@ mod tests {
     }
 
     #[test]
-    fn opponent_tail_is_risky_when_they_can_eat() {
-        // Хвост соперника (3,2) прямо справа от нас, а у его головы лежит еда.
+    fn opponent_tail_vacates_on_the_turn_they_eat() {
+        // Хвост (3,2) уходит даже при еде в (5,4). При росте дублируется (3,3).
         let gs = state(
             7,
             7,
@@ -426,8 +418,12 @@ mod tests {
         let ctx = ctx_for(&gs);
         let right = ctx.move_info(Direction::Right);
         assert!(right.legal);
-        assert!(right.tail_risk);
-        assert_eq!(right.danger(), Danger::TailRisk);
+        assert_eq!(right.danger(), Danger::Safe);
+        assert_eq!(ctx.grid.free_after(right.target), 1);
+        assert_eq!(ctx.grid.free_after(Coord::new(3, 3)), 3);
+
+        let mut board = gs.board.clone();
+        assert!(crate::sim::step(&mut board, &[Direction::Right, Direction::Right]).is_empty());
     }
 
     #[test]

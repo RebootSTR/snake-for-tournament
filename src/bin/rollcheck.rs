@@ -101,7 +101,7 @@ fn main() {
                 .and_then(|o| o.died_at);
             let chosen_dies = outcomes
                 .iter()
-                .find(|o| o.strategy == decision.strategy)
+                .find(|o| o.strategy == decision.strategy && o.first == decision.dir)
                 .and_then(|o| o.died_at);
             let escape_by_first_move = usual_dies.is_some()
                 && ctx

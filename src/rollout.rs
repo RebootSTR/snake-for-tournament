@@ -7,6 +7,7 @@
 //! в конце оцениваем (`score`) и выбираем стратегию с лучшей оценкой. При равенстве побеждает
 //! та, что лучше по своей сути, то есть раньше по обычному приоритету. Делаем только первый ход:
 //! на следующем ходу всё повторится с новыми данными.
+//! Если эта оценка выбирает атаку, сравниваем и розыгрыши против соперника, который теснит нас.
 //!
 //! Время: если бюджет хода (`Context::deadline`) кончился, решаем по уже разыгранным стратегиям.
 //! Первой разыгрывается обычная, поэтому хуже обычного выбора розыгрыш не станет из-за времени.
@@ -14,15 +15,16 @@
 use std::cmp::Reverse;
 use std::time::Instant;
 
-use crate::api::{Coord, GameState};
+use crate::api::{Board, Coord, GameState};
 use crate::brain::{self, Decision};
-use crate::context::Context;
+use crate::context::{Context, Danger};
 use crate::geometry::Direction;
 use crate::grid;
 use crate::predict::{self, Model, Predictor};
 use crate::settings::{RolloutSettings, Settings};
 use crate::sim;
 use crate::strategy::Strategy;
+use crate::tactics;
 use crate::team::Team;
 
 /// Всё, что нужно розыгрышу помимо обстановки.
@@ -109,7 +111,7 @@ pub fn decide(ctx: &Context, inputs: &Inputs) -> (Decision, Vec<Outcome>) {
     };
 
     let mut outcomes = Vec::new();
-    for (priority, _, strategy) in order {
+    for &(priority, _, strategy) in &order {
         if ctx.time_left().is_zero() {
             break;
         }
@@ -117,7 +119,8 @@ pub fn decide(ctx: &Context, inputs: &Inputs) -> (Decision, Vec<Outcome>) {
             .play(ctx)
             .filter(|&d| !any_legal || ctx.move_info(d).legal)
             .unwrap_or(usual.dir);
-        let Some(played) = play_out(ctx, strategy, first, inputs, &opponents) else {
+        let Some(played) = play_out(ctx, strategy, first, inputs, &opponents, Reply::Forecast)
+        else {
             break;
         };
         outcomes.push(Outcome {
@@ -130,22 +133,172 @@ pub fn decide(ctx: &Context, inputs: &Inputs) -> (Decision, Vec<Outcome>) {
         });
     }
 
-    // Лучшая оценка; при равенстве — первая по порядку проверки.
-    let best = outcomes
-        .iter()
-        .fold(None::<&Outcome>, |best, o| match best {
-            Some(b) if b.score >= o.score => Some(b),
-            _ => Some(o),
-        });
-    let decision = match best {
-        Some(b) => Decision {
-            dir: b.first,
-            strategy: b.strategy,
-            priority: b.priority,
-        },
-        None => usual,
-    };
+    let mut checked_pressure = false;
+    if best_outcome(&outcomes).is_some_and(|best| {
+        outcomes.iter().any(|o| o.first != best.first)
+            && (matches!(best.strategy, "hunt" | "squeeze")
+                || ctx.opponents.iter().any(|o| {
+                    o.length < ctx.me.length && o.head.is_adjacent(ctx.move_info(best.first).target)
+                }))
+    }) {
+        // Сравниваем стратегии по тем же условиям. Если времени не хватило на все,
+        // оставляем полностью рассчитанное сравнение по прогнозу.
+        let pressed: Option<Vec<_>> = outcomes
+            .iter()
+            .zip(order)
+            .map(|(outcome, (_, _, strategy))| {
+                play_out(
+                    ctx,
+                    strategy,
+                    outcome.first,
+                    inputs,
+                    &opponents,
+                    Reply::Pressure,
+                )
+            })
+            .collect();
+        if let Some(pressed) = pressed {
+            checked_pressure = true;
+            for (outcome, pressure) in outcomes.iter_mut().zip(pressed) {
+                if pressure.score < outcome.score {
+                    outcome.died_at = pressure.died_at;
+                    outcome.score = pressure.score;
+                    outcome.trace = pressure.trace;
+                }
+            }
+        }
+    }
+
+    let decision =
+        match choose_with_escape(ctx, inputs, &opponents, &mut outcomes, checked_pressure) {
+            Some(b) => Decision {
+                dir: b.first,
+                strategy: b.strategy,
+                priority: b.priority,
+            },
+            None => usual,
+        };
     (decision, outcomes)
+}
+
+fn best_outcome<'a>(outcomes: impl IntoIterator<Item = &'a Outcome>) -> Option<&'a Outcome> {
+    // При равенстве — первая по порядку проверки.
+    outcomes.into_iter().reduce(|best, candidate| {
+        if candidate.score > best.score {
+            candidate
+        } else {
+            best
+        }
+    })
+}
+
+/// Если предложенные стратегии ведут в гибель или победитель заходит из простора в карман,
+/// проверяем также направления, которых среди предложений не было.
+fn choose_with_escape<'a>(
+    ctx: &Context,
+    inputs: &Inputs,
+    opponents: &Opponents,
+    outcomes: &'a mut Vec<Outcome>,
+    checked_pressure: bool,
+) -> Option<&'a Outcome> {
+    let planned = best_outcome(&*outcomes)?;
+    if ctx.legal_moves().take(2).count() < 2 || ctx.time_left().is_zero() {
+        return best_outcome(&*outcomes);
+    }
+    let original_count = outcomes.len();
+    let all_die = planned.died_at.is_some();
+    let planned_dir = planned.first;
+    let planned_score = planned.score;
+    let margin = if ctx.tactics.territory(ctx.me) >= ctx.me.length {
+        worst_exit_margin(ctx, planned_dir)
+    } else {
+        0
+    };
+    if !all_die && margin >= 0 {
+        return best_outcome(&*outcomes);
+    }
+
+    for m in ctx.legal_moves().filter(|m| m.danger() == Danger::Safe) {
+        if outcomes.iter().any(|o| o.first == m.dir) {
+            continue;
+        }
+        let Some(mut played) = play_out(ctx, &Usual, m.dir, inputs, opponents, Reply::Forecast)
+        else {
+            break;
+        };
+        if checked_pressure {
+            let Some(pressure) = play_out(ctx, &Usual, m.dir, inputs, opponents, Reply::Pressure)
+            else {
+                break;
+            };
+            if pressure.score < played.score {
+                played = pressure;
+            }
+        }
+        outcomes.push(Outcome {
+            strategy: Usual.name(),
+            priority: 0,
+            first: m.dir,
+            died_at: played.died_at,
+            score: played.score,
+            trace: played.trace,
+        });
+    }
+
+    let fallback = if all_die {
+        best_outcome(&*outcomes)
+    } else {
+        best_outcome(&outcomes[..original_count])
+    };
+    if margin >= 0 {
+        return fallback;
+    }
+
+    ctx.good_moves()
+        .filter(|m| m.dir != planned_dir)
+        .take_while(|_| !ctx.time_left().is_zero())
+        .filter_map(|m| {
+            let candidate = best_outcome(
+                outcomes
+                    .iter()
+                    .filter(|o| o.first == m.dir && o.died_at.is_none()),
+            )?;
+            let room = worst_exit_margin(ctx, m.dir);
+            // Если обе линии оставляют нас в тесноте, небольшой прирост пространства
+            // должен окупить потерю в оценке продолжения.
+            let gain = ctx.settings.rollout.territory_weight * (room as f64 - margin as f64);
+            (room > margin && (room >= 0 || candidate.score + gain >= planned_score))
+                .then_some((room, candidate))
+        })
+        .max_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.score.total_cmp(&y.score)))
+        .map(|(_, candidate)| candidate)
+        .or(fallback)
+}
+
+/// Сколько клеток остаётся сверх длины при худшем ответе ближайшей к цели головы.
+fn worst_exit_margin(ctx: &Context, dir: Direction) -> i64 {
+    let target = ctx.move_info(dir).target;
+    let rival = ctx
+        .state
+        .board
+        .snakes
+        .iter()
+        .filter(|s| s.id != ctx.me.id)
+        .min_by_key(|s| s.head.manhattan(target));
+    ctx.tactics
+        .replies(ctx.me, dir, rival)
+        .map(|board| {
+            let counts = grid::territory(&board);
+            tactics::area(&board, &counts, &ctx.me.id).map_or(i64::MIN, |(area, len)| {
+                if board.snakes.len() == 1 {
+                    i64::MAX
+                } else {
+                    area as i64 - len as i64
+                }
+            })
+        })
+        .min()
+        .unwrap_or(i64::MIN)
 }
 
 /// Для проверки отложенной идеи (`SPEC.md`, раздел 6): на каком ходу розыгрыша мы погибнем,
@@ -174,7 +327,7 @@ pub fn died_after_first(ctx: &Context, inputs: &Inputs, first: Direction) -> Opt
         team_game: inputs.predictor.is_team_game(),
         settings: ctx.settings,
     };
-    play_out(ctx, &Usual, first, inputs, &opponents).and_then(|p| p.died_at)
+    play_out(ctx, &Usual, first, inputs, &opponents, Reply::Forecast).and_then(|p| p.died_at)
 }
 
 /// «Стратегия», которая сама хода не предлагает: в розыгрыше ходим обычным выбором.
@@ -214,6 +367,12 @@ impl Opponents<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Reply {
+    Forecast,
+    Pressure,
+}
+
 /// Разыграть стратегию, или `None`, если вышло время.
 fn play_out(
     ctx: &Context,
@@ -221,6 +380,7 @@ fn play_out(
     first: Direction,
     inputs: &Inputs,
     opponents: &Opponents,
+    reply: Reply,
 ) -> Option<Played> {
     let w = &ctx.settings.rollout;
     let me = opponents.me;
@@ -235,7 +395,7 @@ fn play_out(
         if Instant::now() >= ctx.deadline {
             return None;
         }
-        let moves: Vec<Direction> = gs
+        let mut moves: Vec<Direction> = gs
             .board
             .snakes
             .iter()
@@ -258,6 +418,9 @@ fn play_out(
                 }
             })
             .collect();
+        if matches!(reply, Reply::Pressure) {
+            apply_pressure(&gs.board, &mut moves, opponents);
+        }
         if Instant::now() >= ctx.deadline {
             return None;
         }
@@ -301,6 +464,54 @@ fn play_out(
         score: score(&gs, me, died_at, below, kills, w),
         trace,
     })
+}
+
+/// Ближайший враг выбирает из легальных ответов тот, который оставляет нам меньше места.
+/// Разыгрываем этот ответ с теми же ходами остальных змеек, что и при обычном прогнозе.
+fn apply_pressure(board: &Board, moves: &mut [Direction], opponents: &Opponents) {
+    let Some(me) = board.snakes.iter().position(|s| s.id == opponents.me) else {
+        return;
+    };
+    let target = board.snakes[me].head.step(moves[me]);
+    let enemies_remain = board
+        .snakes
+        .iter()
+        .any(|s| s.id != opponents.me && !opponents.team.contains(&s.name));
+    let rival = board
+        .snakes
+        .iter()
+        .enumerate()
+        .filter(|&(i, s)| i != me && (!enemies_remain || !opponents.team.contains(&s.name)))
+        .min_by_key(|(_, s)| s.head.manhattan(target));
+    let Some((i, rival)) = rival else { return };
+    if rival.head.manhattan(target) > opponents.settings.safety.max_distance {
+        return;
+    }
+
+    let grid = grid::Grid::build(board, |_| 0);
+    let mut replies = Direction::ALL
+        .into_iter()
+        .filter(|&d| grid.passable_at(rival.head.step(d), 1));
+    let (Some(first), Some(second)) = (replies.next(), replies.next()) else {
+        return;
+    };
+    let forecast = moves[i];
+    moves[i] = [first, second]
+        .into_iter()
+        .chain(replies)
+        .min_by_key(|&d| {
+            moves[i] = d;
+            let mut next = board.clone();
+            let eliminated = sim::step(&mut next, moves);
+            let area =
+                tactics::area(&next, &grid::territory(&next), opponents.me).map(|(cells, _)| cells);
+            (
+                eliminated.iter().any(|e| e.id == rival.id),
+                area,
+                d != forecast,
+            )
+        })
+        .unwrap();
 }
 
 /// Наш ход в розыгрыше: стратегия `strategy`, а если ей нечего предложить — обычный выбор.
@@ -427,6 +638,230 @@ mod tests {
         );
         let chosen = outcomes.iter().find(|o| o.strategy == "survive").unwrap();
         assert_eq!(chosen.died_at, None, "{outcomes:?}");
+    }
+
+    #[test]
+    fn attack_rollout_takes_the_other_route_when_the_rival_can_cut_it_off() {
+        // 3c5090be, ход 315. При ходе вправо погоня рассчитывала на уход UwuTek вверх.
+        // Поворот соперника вниз и вправо отрезает нас от свободной части поля.
+        let gs = state(
+            11,
+            11,
+            snake(
+                "me",
+                &[
+                    (2, 3),
+                    (1, 3),
+                    (0, 3),
+                    (0, 4),
+                    (0, 5),
+                    (0, 6),
+                    (1, 6),
+                    (2, 6),
+                    (2, 7),
+                    (2, 8),
+                    (3, 8),
+                    (3, 9),
+                    (3, 10),
+                    (4, 10),
+                    (5, 10),
+                    (6, 10),
+                    (7, 10),
+                    (7, 9),
+                    (8, 9),
+                    (9, 9),
+                    (9, 10),
+                    (10, 10),
+                    (10, 9),
+                    (10, 8),
+                    (9, 8),
+                    (8, 8),
+                    (7, 8),
+                    (6, 8),
+                    (6, 9),
+                    (5, 9),
+                ],
+                81,
+            ),
+            vec![snake(
+                "op",
+                &[
+                    (5, 6),
+                    (5, 7),
+                    (4, 7),
+                    (3, 7),
+                    (3, 6),
+                    (4, 6),
+                    (4, 5),
+                    (3, 5),
+                    (2, 5),
+                    (1, 5),
+                    (1, 4),
+                    (2, 4),
+                    (3, 4),
+                    (4, 4),
+                    (5, 4),
+                    (6, 4),
+                ],
+                43,
+            )],
+            &[(6, 3), (10, 5), (5, 2), (5, 5), (7, 1), (7, 3), (0, 1)],
+        );
+        let ctx = Context::new(&gs, Instant::now());
+        let strategies = strategy::select(None).unwrap();
+        let models = library();
+        let predictor = Predictor::default();
+        let team = Team::default();
+        let inputs = inputs(&strategies, &models, &predictor, &team);
+
+        assert_eq!(brain::decide(&ctx, &strategies).dir, Direction::Right);
+        let (decision, outcomes) = decide(&ctx, &inputs);
+        assert_eq!(decision.dir, Direction::Down, "{outcomes:?}");
+    }
+
+    #[test]
+    fn pressure_tests_a_dodge_instead_of_assuming_a_losing_head_collision() {
+        let gs = state(
+            7,
+            7,
+            snake("me", &[(2, 2), (1, 2), (1, 1), (0, 1)], 90),
+            vec![snake("mate", &[(3, 3), (3, 4), (3, 5)], 90)],
+            &[],
+        );
+        let models = library();
+        let team = Team::new(["mate"]);
+        let settings = Settings::default();
+        let opponents = Opponents {
+            models: &models,
+            chosen: &[],
+            me: &gs.you.id,
+            team: &team,
+            team_game: true,
+            settings: &settings,
+        };
+        let mut moves = [Direction::Right, Direction::Down];
+        let mut forecast = gs.board.clone();
+        assert_eq!(
+            sim::step(&mut forecast, &moves)[0].cause,
+            sim::Cause::HeadCollision
+        );
+
+        apply_pressure(&gs.board, &mut moves, &opponents);
+        let mut dodge = gs.board.clone();
+        assert!(sim::step(&mut dodge, &moves).is_empty());
+
+        let mut board = gs.board.clone();
+        board
+            .snakes
+            .push(snake("enemy", &[(6, 6), (6, 5), (6, 4)], 90));
+        let forecast = [Direction::Right, Direction::Down, Direction::Left];
+        let mut moves = forecast;
+        apply_pressure(&board, &mut moves, &opponents);
+        assert_eq!(
+            moves, forecast,
+            "враги ещё на поле, мир с напарником действует"
+        );
+    }
+
+    #[test]
+    fn tries_an_unproposed_exit_when_every_strategy_leads_into_the_gap() {
+        // e0615c6b, ход 184. Справа коридор между телами strixcore и elizabeth4.
+        #[rustfmt::skip]
+        let gs = state(
+            11, 11,
+            snake("me", &[
+                (2, 6), (2, 5), (1, 5), (1, 4), (1, 3), (2, 3), (2, 2), (2, 1),
+                (2, 0), (3, 0), (4, 0),
+            ], 91),
+            vec![
+                snake("strixcore", &[
+                    (5, 1), (5, 2), (4, 2), (4, 3), (3, 3), (3, 4), (3, 5), (4, 5),
+                    (5, 5), (6, 5), (7, 5), (7, 4),
+                ], 65),
+                snake("elizabeth4", &[
+                    (8, 6), (7, 6), (7, 7), (6, 7), (5, 7), (4, 7), (3, 7), (3, 8),
+                    (4, 8), (5, 8), (6, 8), (7, 8), (7, 9), (7, 10),
+                ], 93),
+            ],
+            &[(8, 8), (6, 9)],
+        );
+        let ctx = Context::new(&gs, Instant::now());
+        let strategies = strategy::select(None).unwrap();
+        let models = library();
+        let predictor = Predictor::default();
+        let team = Team::default();
+        let inputs = inputs(&strategies, &models, &predictor, &team);
+
+        assert_eq!(brain::decide(&ctx, &strategies).dir, Direction::Right);
+        let (decision, outcomes) = decide(&ctx, &inputs);
+        assert!(
+            outcomes
+                .iter()
+                .take(strategies.len())
+                .all(|o| o.first == Direction::Right)
+        );
+        assert_eq!(decision.dir, Direction::Up, "{outcomes:?}");
+        assert_eq!(decision.strategy, Usual.name());
+    }
+
+    #[test]
+    fn preserves_an_exit_when_food_scores_higher_at_the_end_of_the_rollout() {
+        // 7f0e32c1, ход 390. Вниз можно взять еду, но уже первый шаг отрезает выход.
+        #[rustfmt::skip]
+        let gs = state(
+            11, 11,
+            snake("me", &[
+                (8, 4), (7, 4), (7, 3), (7, 2), (6, 2), (6, 1), (6, 0), (5, 0),
+                (5, 1), (4, 1), (4, 0), (3, 0), (3, 1), (3, 2), (3, 3), (3, 4),
+                (3, 5), (3, 6), (3, 7), (4, 7), (4, 6), (5, 6), (5, 5), (4, 5),
+                (4, 4), (4, 3), (4, 2), (5, 2), (5, 3), (6, 3), (6, 4), (6, 5),
+                (6, 6), (7, 6), (7, 6),
+            ], 100),
+            vec![snake("op", &[
+                (8, 8), (9, 8), (9, 7), (10, 7), (10, 8), (10, 9), (10, 10), (9, 10),
+                (9, 9), (8, 9), (8, 10), (7, 10), (6, 10), (5, 10), (4, 10), (3, 10),
+                (3, 9), (2, 9), (2, 10), (1, 10), (0, 10), (0, 9), (0, 8), (0, 7),
+                (0, 6), (1, 6), (1, 6),
+            ], 100)],
+            &[(0, 1), (9, 0), (10, 2), (10, 4), (9, 6), (8, 2), (7, 8)],
+        );
+        let ctx = Context::new(&gs, Instant::now());
+        let strategies = strategy::select(None).unwrap();
+        let models = library();
+        let predictor = Predictor::default();
+        let team = Team::default();
+        let inputs = inputs(&strategies, &models, &predictor, &team);
+        let opponents = Opponents {
+            models: &models,
+            chosen: &[],
+            me: &gs.you.id,
+            team: &team,
+            team_game: false,
+            settings: ctx.settings,
+        };
+        let mut outcomes = vec![
+            Outcome {
+                strategy: "eat",
+                priority: 50,
+                first: Direction::Down,
+                died_at: None,
+                score: 84.0,
+                trace: Vec::new(),
+            },
+            Outcome {
+                strategy: "survive",
+                priority: 10,
+                first: Direction::Up,
+                died_at: None,
+                score: 79.8,
+                trace: Vec::new(),
+            },
+        ];
+
+        assert!(worst_exit_margin(&ctx, Direction::Down) < 0);
+        assert!(worst_exit_margin(&ctx, Direction::Up) > 0);
+        let chosen = choose_with_escape(&ctx, &inputs, &opponents, &mut outcomes, false).unwrap();
+        assert_eq!(chosen.first, Direction::Up);
     }
 
     #[test]

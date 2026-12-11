@@ -37,7 +37,7 @@
 
 ## REST API Arena
 
-Передавайте токен в заголовке `Authorization: Bearer <токен>` при запросах к `https://arena.battlesnake.com/api`. `GET /api/me` возвращает профиль при наличии `profile.read`. Для создания игры токену нужно разрешение `games.create`. У аккаунта должен быть связанный GitHub или подтверждённый email. Для чтения статусов и кадров нужно `games.read`. [Исходники API игр](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/routes/api/games.rs), [проверка аккаунта](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/models/user.rs#L283)
+Передавайте токен в заголовке `Authorization: Bearer <токен>` для запросов к защищённым маршрутам `https://arena.battlesnake.com/api`. `GET /api/me` возвращает профиль при наличии `profile.read`. Для создания игры токену нужно разрешение `games.create`. У аккаунта должен быть связанный GitHub или подтверждённый email. Для защищённых `/api/games/status` и `/api/games/{id}/details` нужно `games.read`. [Исходники API игр](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/routes/api/games.rs), [проверка аккаунта](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/models/user.rs#L283)
 
 | Запрос | Результат |
 | --- | --- |
@@ -50,6 +50,8 @@
 | `GET /api/games?snake_id={id}` | Список игр змейки |
 | `POST /api/games/status` | Статусы для массива `game_ids`, до 500 UUID за запрос |
 | `GET /api/games/{id}/details` | Игроки, победитель и кадры. При ничьей за первое место `winner` равен `null` |
+| `GET /api/games/{id}/frames?offset=0&limit=100` | Публичные кадры для просмотра матча без токена, до 100 кадров на страницу |
+| `GET /api/games/{id}/move-request?turn=&you=` | Публичное восстановление запроса `/move` для хода и ID змейки из кадра |
 
 Для Standard 11×11 передайте в `POST /api/games` JSON с полями `snakes` (массив из 1–4 UUID), `board` со значением `"11x11"` и `game_type` со значением `"standard"`. Чужих публичных змеек можно включать напрямую. Arena проверяет, что каждая змейка доступна аккаунту и активна. В рейтинге могут быть приватные и выведенные из игры змейки. Публичный каталог `/snakes?page=0` позволяет отобрать соперников и исключить помеченных `Retired`. [Проверка состава в исходниках](https://github.com/BattlesnakeOfficial/arena/blob/3fc872b36c895e23703470b182b90a95f26cfc28/server/src/models/battlesnake.rs#L131)
 

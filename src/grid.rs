@@ -19,7 +19,8 @@ pub struct Grid {
 
 impl Grid {
     /// Строит сетку. `delay(i)` — на сколько ходов позже освобождается змейка `board.snakes[i]`:
-    /// 1, если она может вырасти в этот ход (съесть еду), иначе 0.
+    /// 1, если она может вырасти в этот ход, иначе 0. Крайний сегмент уходит
+    /// в любом случае, а при еде дублируется следующий за ним.
     pub fn build(board: &Board, delay: impl Fn(usize) -> u16) -> Self {
         let cells = (board.width.max(0) * board.height.max(0)) as usize;
         let mut grid = Grid {
@@ -32,7 +33,8 @@ impl Grid {
             let extra = delay(si);
             for (i, &c) in snake.body.iter().enumerate() {
                 if let Some(idx) = grid.index(c) {
-                    let t = (len - i) as u16 + extra;
+                    let turns = (len - i) as u16;
+                    let t = if turns == 1 { turns } else { turns + extra };
                     grid.free_after[idx] = grid.free_after[idx].max(t);
                 }
             }

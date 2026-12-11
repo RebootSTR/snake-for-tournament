@@ -112,7 +112,9 @@ fn main() {
             if usual.strategy == "eat" && decision.strategy != "eat" {
                 t.eat_overridden += 1;
                 let eat_o = outcomes.iter().find(|o| o.strategy == "eat");
-                let chosen = outcomes.iter().find(|o| o.strategy == decision.strategy);
+                let chosen = outcomes
+                    .iter()
+                    .find(|o| o.strategy == decision.strategy && o.first == decision.dir);
                 if let (Some(e), Some(c)) = (eat_o, chosen) {
                     if e.died_at.is_some() {
                         t.eat_overridden_eat_dies += 1;

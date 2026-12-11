@@ -215,24 +215,55 @@ function updateGame(phase, state) {
 
   const match = games.get(state.game.id) ?? createGame(state);
   match.own.add(state.you.id);
-  if (phase === "end" && state.turn >= match.state.turn) {
-    match.state = state;
-    match.ended = true;
-    stopGameTimer(match);
-  } else if (!match.ended && state.turn >= match.state.turn && phase !== "end") {
-    if (state.turn > match.state.turn || phase === "move") match.state = state;
-    stopGameTimer(match);
-    setGameStatus(match, "В игре");
-    match.timer = setTimeout(() => {
-      match.timer = undefined;
-      setGameStatus(match, "Проигрыш", "loss");
-    }, gameTimeoutMs);
+  const latest = match.frames.at(-1);
+  const isLatest = !latest || state.turn >= latest.turn;
+  if (phase === "end") {
+    if (isLatest) {
+      rememberFrame(match, phase, state);
+      match.ended = true;
+      stopGameTimer(match);
+    }
+  } else if (!match.ended || !isLatest) {
+    rememberFrame(match, phase, state);
+    if (isLatest) {
+      stopGameTimer(match);
+      setGameStatus(match, "В игре");
+      match.timer = setTimeout(() => {
+        match.timer = undefined;
+        setGameStatus(match, "Проигрыш", "loss");
+      }, gameTimeoutMs);
+    }
   }
   if (match.ended) {
-    const survivors = match.state.board.snakes;
+    const survivors = match.frames.at(-1).board.snakes;
     const won = survivors.length === 1 && match.own.has(survivors[0].id);
     setGameStatus(match, won ? "Победа" : "Проигрыш", won ? "win" : "loss");
   }
+  scheduleRender(match);
+}
+
+function rememberFrame(game, phase, { turn, board }) {
+  const { frames, timeline } = game;
+  const latest = frames.at(-1);
+  let index = frames.length;
+  if (latest && turn <= latest.turn) {
+    index = turn === latest.turn ? frames.length - 1 : frames.findIndex((frame) => frame.turn >= turn);
+  }
+  if (frames[index]?.turn === turn) {
+    if (phase !== "start") frames[index] = { turn, board };
+    return;
+  }
+
+  const following = timeline.value === timeline.max;
+  const selected = timeline.valueAsNumber;
+  frames.splice(index, 0, { turn, board });
+  timeline.max = frames.length - 1;
+  timeline.disabled = frames.length === 1;
+  if (following) timeline.value = timeline.max;
+  else if (index <= selected) timeline.value = selected + 1;
+}
+
+function scheduleRender(match) {
   const schedulePaint = dirtyGames.size === 0;
   dirtyGames.add(match);
   if (schedulePaint) {
@@ -270,18 +301,20 @@ function createGame(state) {
 
   // A match may reference this server through several snakes. Keep one card per game.
   const game = {
-    state,
+    frames: [],
     own: new Set(),
     ended: false,
     timer: undefined,
     colors: new Map([[state.you.id, palette[0]]]),
     canvas: card.querySelector("canvas"),
+    timeline: card.querySelector(".timeline"),
     roster: card.querySelector(".roster"),
     status: card.querySelector(".match-status"),
     turn: card.querySelector(".turn"),
   };
+  game.timeline.addEventListener("input", () => scheduleRender(game));
   games.set(id, game);
-  byId("games").prepend(card);
+  byId("games").append(card);
   updateCount();
   return game;
 }
@@ -292,9 +325,12 @@ function updateCount() {
 }
 
 function renderGame(game) {
-  const { board, turn } = game.state;
+  const { board, turn } = game.frames[game.timeline.valueAsNumber];
+  const lastTurn = game.frames.at(-1).turn;
   const snakes = board.snakes ?? [];
-  game.turn.textContent = `Ход ${turn}`;
+  const turnLabel = turn === lastTurn ? `Ход ${turn}` : `Ход ${turn} из ${lastTurn}`;
+  game.turn.textContent = turnLabel;
+  game.timeline.setAttribute("aria-valuetext", turnLabel);
   game.canvas.setAttribute("aria-label", `Поле ${board.width} на ${board.height}, ход ${turn}`);
   const rows = snakes.map((snake) => {
     if (!game.colors.has(snake.id)) {

@@ -12,6 +12,7 @@ pub fn check(ctx: &Context) -> Option<u32> {
 
 /// Жертва: ближайший соперник короче нас, к голове которого есть путь.
 pub fn prey<'a>(ctx: &Context<'a>) -> Option<&'a Battlesnake> {
+    let ratio = ctx.settings.hunt.min_territory_ratio;
     ctx.opponents
         .iter()
         .copied()
@@ -28,6 +29,9 @@ pub fn prey<'a>(ctx: &Context<'a>) -> Option<&'a Battlesnake> {
         })
         .min_by_key(|&(d, _)| d)
         .map(|(_, o)| o)
+        .filter(|_| {
+            ratio == 0.0 || ctx.tactics.territory(ctx.me) as f64 >= ratio * ctx.me.length as f64
+        })
 }
 
 #[cfg(test)]

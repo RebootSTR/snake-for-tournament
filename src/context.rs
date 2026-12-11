@@ -3,6 +3,7 @@
 //! Стратегии не должны сами разбирать JSON и пересчитывать безопасность ходов:
 //! они берут готовые данные из `Context`.
 
+use std::cell::OnceCell;
 use std::time::{Duration, Instant};
 
 use crate::api::{Battlesnake, Coord, GameState};
@@ -10,6 +11,7 @@ use crate::geometry::Direction;
 use crate::grid::{Grid, UNREACHABLE, count_reachable};
 use crate::predict::Forecasts;
 use crate::settings::Settings;
+use crate::tactics::{self, Tactics};
 use crate::team::Team;
 
 /// Кто ещё может прийти в ту же клетку в этот ход (худший из вариантов).
@@ -60,6 +62,7 @@ pub struct MoveInfo {
     pub space: usize,
     /// Расстояния от `target` после хода (индекс — `Grid::index`). Пусто для нелегального.
     pub dist: Vec<u16>,
+    two_turn_risk: OnceCell<bool>,
 }
 
 impl MoveInfo {
@@ -111,6 +114,9 @@ pub struct Context<'a> {
     forecasts: Option<&'a Forecasts>,
     /// Все настройки бота (`settings.toml`).
     pub settings: &'a Settings,
+    pub(crate) tactics: Tactics<'a>,
+    /// Ход загона и признак мата. `check` и `play` используют один расчёт.
+    pub(crate) squeeze_move: OnceCell<Option<(Direction, bool)>>,
 }
 
 impl<'a> Context<'a> {
@@ -200,6 +206,7 @@ impl<'a> Context<'a> {
                 eats,
                 space: count_reachable(&dist),
                 dist,
+                two_turn_risk: OnceCell::new(),
             }
         });
 
@@ -222,6 +229,8 @@ impl<'a> Context<'a> {
             deadline: received + Duration::from_millis(budget),
             forecasts,
             settings,
+            tactics: Tactics::new(board, optimistic),
+            squeeze_move: OnceCell::new(),
         }
     }
 
@@ -264,11 +273,31 @@ impl<'a> Context<'a> {
         self.moves.iter().filter(|m| m.legal)
     }
 
-    /// Безопасные ходы, после которых нам хватает места (простор не меньше длины).
+    /// Безопасные на один и два хода, с простором не меньше нашей длины.
     pub fn good_moves(&self) -> impl Iterator<Item = &MoveInfo> {
-        self.moves
-            .iter()
-            .filter(|m| m.danger() == Danger::Safe && m.space >= self.me.length)
+        self.moves.iter().filter(|m| {
+            m.danger() == Danger::Safe && m.space >= self.me.length && !self.two_turn_risk(m)
+        })
+    }
+
+    pub(crate) fn two_turn_risk(&self, m: &MoveInfo) -> bool {
+        let safety = &self.settings.safety;
+        if !safety.two_turn || !m.legal {
+            return false;
+        }
+        *m.two_turn_risk.get_or_init(|| {
+            self.state.board.snakes.iter().any(|o| {
+                o.id != self.me.id
+                    && o.length >= self.me.length
+                    && o.head.manhattan(m.target) <= safety.max_distance
+                    && !self.time_left().is_zero()
+                    && self.tactics.legal_moves(o).next().is_some()
+                    && self
+                        .tactics
+                        .replies(self.me, m.dir, Some(o))
+                        .any(|board| !tactics::has_exit(&board, &self.me.id))
+            })
+        })
     }
 
     /// На поле только мы и ещё одна змейка.
@@ -515,5 +544,33 @@ mod tests {
         assert!(right.legal);
         assert!(right.space < ctx.me.length);
         assert!(ctx.good_moves().all(|m| m.dir != Direction::Right));
+    }
+
+    #[test]
+    fn a_teammate_can_close_the_only_exit_on_the_second_turn() {
+        // Влево — угол (0,0). Напарник может встать в (0,2) и закрыть выход через (0,1).
+        let gs = state(
+            7,
+            7,
+            snake("me", &[(1, 0), (1, 1), (2, 1)], 90),
+            vec![
+                snake("mate", &[(1, 2), (2, 2), (3, 2), (4, 2)], 90),
+                snake("enemy", &[(6, 6), (6, 5), (5, 5)], 90),
+            ],
+            &[],
+        );
+        let team = Team::new(["mate"]);
+        let ctx = Context::with_team(&gs, Instant::now(), &team);
+        let left = ctx.move_info(Direction::Left);
+        assert_eq!(left.danger(), Danger::Safe);
+        assert!(left.space >= ctx.me.length);
+        assert!(ctx.two_turn_risk(left));
+        assert!(ctx.good_moves().all(|m| m.dir != Direction::Left));
+        assert!(ctx.good_moves().any(|m| m.dir == Direction::Right));
+
+        let mut settings = Settings::default();
+        settings.safety.two_turn = false;
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &settings);
+        assert!(ctx.good_moves().any(|m| m.dir == Direction::Left));
     }
 }

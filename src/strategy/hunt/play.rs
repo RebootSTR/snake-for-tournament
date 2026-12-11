@@ -6,7 +6,8 @@ use std::cmp::Reverse;
 use crate::api::Coord;
 use crate::context::Context;
 use crate::geometry::Direction;
-use crate::grid::UNREACHABLE;
+use crate::grid::{UNREACHABLE, territory};
+use crate::tactics;
 
 use super::check::prey;
 
@@ -18,7 +19,8 @@ pub fn play(ctx: &Context) -> Option<Direction> {
         .into_iter()
         .filter(|&c| ctx.grid.passable_at(c, 1))
         .collect();
-    ctx.good_moves()
+    let mut candidates: Vec<_> = ctx
+        .good_moves()
         .filter_map(|m| {
             let d = goals
                 .iter()
@@ -27,7 +29,19 @@ pub fn play(ctx: &Context) -> Option<Direction> {
                 .filter(|&d| d != UNREACHABLE)?;
             Some((d, Reverse(m.space), m.dir))
         })
-        .min_by_key(|&(d, space, _)| (d, space))
+        .collect();
+    candidates.sort_by_key(|&(d, space, _)| (d, space));
+    let ratio = ctx.settings.hunt.min_territory_ratio;
+    candidates
+        .into_iter()
+        .find(|&(_, _, dir)| {
+            ratio == 0.0
+                || (!ctx.time_left().is_zero()
+                    && ctx.tactics.replies(ctx.me, dir, Some(prey)).all(|board| {
+                        tactics::area(&board, &territory(&board), &ctx.me.id)
+                            .is_some_and(|(count, len)| count as f64 >= ratio * len as f64)
+                    }))
+        })
         .map(|(_, _, dir)| dir)
 }
 
@@ -35,6 +49,8 @@ pub fn play(ctx: &Context) -> Option<Direction> {
 mod tests {
     use super::*;
     use crate::context::Contest;
+    use crate::settings::Settings;
+    use crate::team::Team;
     use crate::testkit::{snake, state};
     use std::time::Instant;
 
@@ -51,5 +67,53 @@ mod tests {
         let ctx = Context::new(&gs, Instant::now());
         assert_eq!(ctx.move_info(Direction::Up).contest, Contest::Weaker);
         assert_eq!(play(&ctx), Some(Direction::Up));
+    }
+
+    #[test]
+    fn skips_the_chase_if_a_reply_leaves_no_territory() {
+        // Игра 78fab1cb: охота тянет влево, к голове жертвы. При одном из её
+        // ответов мы оказываемся у стены с 5 клетками на длину 9.
+        let gs = state(
+            11,
+            11,
+            snake(
+                "me",
+                &[
+                    (6, 0),
+                    (6, 1),
+                    (6, 2),
+                    (5, 2),
+                    (5, 3),
+                    (5, 4),
+                    (5, 5),
+                    (5, 6),
+                    (5, 7),
+                ],
+                90,
+            ),
+            vec![snake(
+                "op",
+                &[(3, 1), (3, 0), (4, 0), (4, 1), (4, 2), (4, 3)],
+                90,
+            )],
+            &[(9, 0), (7, 6), (9, 2)],
+        );
+        let ctx = Context::new(&gs, Instant::now());
+        assert!(ctx.good_moves().any(|m| m.dir == Direction::Left));
+        assert_eq!(play(&ctx), Some(Direction::Right));
+
+        let team = Team::default();
+        let mut settings = Settings::default();
+        settings.hunt.min_territory_ratio = 0.0;
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &settings);
+        assert_eq!(play(&ctx), Some(Direction::Left));
+
+        settings.hunt.min_territory_ratio = 10.0;
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &settings);
+        assert!(super::super::check::check(&ctx).is_none());
+        assert!(
+            play(&ctx).is_none(),
+            "розыгрыш тоже не должен начинать охоту"
+        );
     }
 }

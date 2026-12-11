@@ -14,7 +14,7 @@
 use std::cmp::Reverse;
 use std::time::Instant;
 
-use crate::api::GameState;
+use crate::api::{Coord, GameState};
 use crate::brain::{self, Decision};
 use crate::context::Context;
 use crate::geometry::Direction;
@@ -48,6 +48,16 @@ pub struct Outcome {
     /// На каком ходу розыгрыша мы погибли (1 — сразу после первого хода).
     pub died_at: Option<u32>,
     pub score: f64,
+    /// Разыгранное будущее: на каждом ходу розыгрыша — куда пошла голова каждой змейки (id, клетка).
+    /// Для разбора и просмотра игр; бот это не использует.
+    pub trace: Vec<Vec<(String, Coord)>>,
+}
+
+/// Чем кончился один розыгрыш.
+struct Played {
+    died_at: Option<u32>,
+    score: f64,
+    trace: Vec<Vec<(String, Coord)>>,
 }
 
 /// Ход бота: с розыгрышем, если он включён (`rollout.enabled`), иначе обычный выбор по приоритету.
@@ -100,19 +110,23 @@ pub fn decide(ctx: &Context, inputs: &Inputs) -> (Decision, Vec<Outcome>) {
 
     let mut outcomes = Vec::new();
     for (priority, _, strategy) in order {
+        if ctx.time_left().is_zero() {
+            break;
+        }
         let first = strategy
             .play(ctx)
             .filter(|&d| !any_legal || ctx.move_info(d).legal)
             .unwrap_or(usual.dir);
-        let Some((died_at, score)) = play_out(ctx, strategy, first, inputs, &opponents) else {
+        let Some(played) = play_out(ctx, strategy, first, inputs, &opponents) else {
             break;
         };
         outcomes.push(Outcome {
             strategy: strategy.name(),
             priority,
             first,
-            died_at,
-            score,
+            died_at: played.died_at,
+            score: played.score,
+            trace: played.trace,
         });
     }
 
@@ -160,7 +174,7 @@ pub fn died_after_first(ctx: &Context, inputs: &Inputs, first: Direction) -> Opt
         team_game: inputs.predictor.is_team_game(),
         settings: ctx.settings,
     };
-    play_out(ctx, &Usual, first, inputs, &opponents).and_then(|(died_at, _)| died_at)
+    play_out(ctx, &Usual, first, inputs, &opponents).and_then(|p| p.died_at)
 }
 
 /// «Стратегия», которая сама хода не предлагает: в розыгрыше ходим обычным выбором.
@@ -200,20 +214,23 @@ impl Opponents<'_> {
     }
 }
 
-/// Разыграть стратегию: `(на каком ходу погибли, оценка позиции)`, или `None`, если вышло время.
+/// Разыграть стратегию, или `None`, если вышло время.
 fn play_out(
     ctx: &Context,
     strategy: &dyn Strategy,
     first: Direction,
     inputs: &Inputs,
     opponents: &Opponents,
-) -> Option<(Option<u32>, f64)> {
+) -> Option<Played> {
     let w = &ctx.settings.rollout;
     let me = opponents.me;
     let mut gs = ctx.state.clone();
     // Сколько змеек заведомо ниже нас по месту: выбыли раньше нас или вместе с нами, но короче.
     let mut below = 0;
+    let mut enemies_left = ctx.opponents.len();
+    let mut kills = 0;
     let mut died_at = None;
+    let mut trace = Vec::new();
     for step in 1..=w.depth {
         if Instant::now() >= ctx.deadline {
             return None;
@@ -237,10 +254,21 @@ fn play_out(
                 } else if step == 1 {
                     first
                 } else {
-                    our_move(&gs, strategy, inputs, ctx.settings)
+                    our_move(&gs, strategy, inputs, ctx)
                 }
             })
             .collect();
+        if Instant::now() >= ctx.deadline {
+            return None;
+        }
+        trace.push(
+            gs.board
+                .snakes
+                .iter()
+                .zip(&moves)
+                .map(|(s, &d)| (s.id.clone(), s.head.step(d)))
+                .collect(),
+        );
         let out = sim::advance(&mut gs, &moves);
         if let Some(mine) = out.iter().find(|e| e.id == me) {
             // При одновременном выбывании рассчитываем на худшее (SPEC.md, раздел 2):
@@ -253,11 +281,26 @@ fn play_out(
             break;
         }
         below += out.len();
+        let enemies_out = out
+            .iter()
+            .filter(|e| !ctx.allies.iter().any(|a| a.id == e.id))
+            .count();
+        // Пока враг был жив в начале хода, выбывший вместе с ним напарник очков не добавляет.
+        kills += if enemies_left == 0 {
+            out.len()
+        } else {
+            enemies_out
+        };
+        enemies_left -= enemies_out;
         if gs.board.snakes.len() <= 1 {
             break;
         }
     }
-    Some((died_at, score(&gs, me, died_at, below, w)))
+    Some(Played {
+        died_at,
+        score: score(&gs, me, died_at, below, kills, w),
+        trace,
+    })
 }
 
 /// Наш ход в розыгрыше: стратегия `strategy`, а если ей нечего предложить — обычный выбор.
@@ -265,9 +308,10 @@ fn our_move(
     gs: &GameState,
     strategy: &dyn Strategy,
     inputs: &Inputs,
-    settings: &Settings,
+    previous: &Context,
 ) -> Direction {
-    let ctx = Context::build(gs, Instant::now(), inputs.team, None, settings);
+    let mut ctx = Context::build(gs, Instant::now(), inputs.team, None, previous.settings);
+    ctx.deadline = previous.deadline;
     let any_legal = ctx.legal_moves().next().is_some();
     strategy
         .play(&ctx)
@@ -277,8 +321,15 @@ fn our_move(
 
 /// Оценка позиции в конце розыгрыша (`SPEC.md`, 3.5). Гибель хуже любой живой позиции;
 /// из гибелей лучше та, где выше место, а при равном месте — более поздняя. Живая позиция —
-/// территория, длина против самой длинной соседки и здоровье с весами из `[rollout]`.
-fn score(gs: &GameState, me: &str, died_at: Option<u32>, below: usize, w: &RolloutSettings) -> f64 {
+/// территория, длина против самой длинной соседки, здоровье и выбывшие враги.
+fn score(
+    gs: &GameState,
+    me: &str,
+    died_at: Option<u32>,
+    below: usize,
+    kills: usize,
+    w: &RolloutSettings,
+) -> f64 {
     if let Some(step) = died_at {
         return -1e9 + 1e6 * below as f64 + f64::from(step);
     }
@@ -303,6 +354,7 @@ fn score(gs: &GameState, me: &str, died_at: Option<u32>, below: usize, w: &Rollo
     w.territory_weight * territory
         + w.length_weight * (mine.body.len() as f64 - longest_other as f64)
         + w.health_weight * f64::from(mine.health)
+        + w.kill_weight * kills as f64
 }
 
 #[cfg(test)]
@@ -357,7 +409,7 @@ mod tests {
         );
         let mut settings = Settings::default();
         settings.rollout.enabled = true;
-        let strategies = strategy::select(None).unwrap();
+        let strategies = strategy::select(Some("eat,hunt,survive")).unwrap();
         let models = library();
         let predictor = Predictor::default();
         let team = Team::default();
@@ -437,20 +489,55 @@ mod tests {
             ..RolloutSettings::default()
         };
         w.territory_cap = 0.0;
-        assert_eq!(score(&gs, "me", None, 0, &w), 48.0);
+        assert_eq!(score(&gs, "me", None, 0, 0, &w), 48.0);
         w.territory_cap = 2.0;
-        assert_eq!(score(&gs, "me", None, 0, &w), 6.0, "не больше 2 × длина");
+        assert_eq!(score(&gs, "me", None, 0, 0, &w), 6.0, "не больше 2 × длина");
     }
 
     #[test]
     fn death_is_worse_than_any_position_and_later_death_is_better() {
         let w = RolloutSettings::default();
         let gs = state(7, 7, snake("me", &[(3, 3), (3, 2), (3, 1)], 1), vec![], &[]);
-        let alive = score(&gs, "me", None, 0, &w);
-        let early = score(&gs, "me", Some(1), 0, &w);
-        let late = score(&gs, "me", Some(4), 0, &w);
-        let higher_place = score(&gs, "me", Some(1), 1, &w);
+        let alive = score(&gs, "me", None, 0, 0, &w);
+        let early = score(&gs, "me", Some(1), 0, 0, &w);
+        let late = score(&gs, "me", Some(4), 0, 0, &w);
+        let higher_place = score(&gs, "me", Some(1), 1, 0, &w);
         assert!(alive > late && late > early, "{alive} {late} {early}");
         assert!(higher_place > late, "место важнее времени гибели");
+    }
+
+    #[test]
+    fn rollout_rewards_eliminations_of_enemies_only_until_peace_ends() {
+        let strategies = strategy::select(Some("survive")).unwrap();
+        let models = library();
+        let predictor = Predictor::default();
+        let team = Team::new(["mate"]);
+        let inputs = inputs(&strategies, &models, &predictor, &team);
+        let bonus = |ally_health| {
+            let gs = state(
+                7,
+                7,
+                snake("me", &[(3, 3), (3, 2), (3, 1)], 90),
+                vec![
+                    snake("mate", &[(0, 0), (1, 0), (2, 0)], ally_health),
+                    snake("enemy", &[(6, 6), (5, 6), (4, 6)], 1),
+                ],
+                &[],
+            );
+            let score_with = |weight| {
+                let mut settings = Settings::default();
+                settings.rollout.depth = 2;
+                settings.rollout.kill_weight = weight;
+                let ctx = Context::build(&gs, Instant::now(), &team, None, &settings);
+                decide(&ctx, &inputs).1[0].score
+            };
+            score_with(8.0) - score_with(0.0)
+        };
+        assert_eq!(
+            bonus(1),
+            8.0,
+            "одновременное выбывание: засчитан только враг"
+        );
+        assert_eq!(bonus(2), 16.0, "на следующем ходу мир уже закончился");
     }
 }

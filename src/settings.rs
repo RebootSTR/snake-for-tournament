@@ -27,7 +27,10 @@ pub struct Settings {
     pub time: TimeSettings,
     pub eat: EatSettings,
     pub hunt: HuntSettings,
+    pub escape: EscapeSettings,
+    pub squeeze: SqueezeSettings,
     pub survive: SurviveSettings,
+    pub safety: SafetySettings,
     pub forecast: ForecastSettings,
     pub predict: PredictSettings,
     pub rollout: RolloutSettings,
@@ -111,6 +114,8 @@ impl Default for EatSettings {
 pub struct HuntSettings {
     /// Ниже этого здоровья не охотимся.
     pub min_health: i32,
+    /// Минимальная территория до и после хода в долях своей длины. 0 — без ограничения.
+    pub min_territory_ratio: f64,
     pub priority: u32,
 }
 
@@ -118,7 +123,59 @@ impl Default for HuntSettings {
     fn default() -> Self {
         Self {
             min_health: 30,
+            min_territory_ratio: 1.5,
             priority: priority::LOW,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EscapeSettings {
+    pub priority: u32,
+}
+
+impl Default for EscapeSettings {
+    fn default() -> Self {
+        Self { priority: 70 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SqueezeSettings {
+    pub max_distance: u32,
+    pub min_territory_ratio: f64,
+    pub priority_group: u32,
+    pub priority_duel: u32,
+    pub priority_mate: u32,
+}
+
+impl Default for SqueezeSettings {
+    fn default() -> Self {
+        Self {
+            max_distance: 4,
+            min_territory_ratio: 1.5,
+            priority_group: 45,
+            priority_duel: priority::HIGH,
+            priority_mate: 80,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SafetySettings {
+    pub two_turn: bool,
+    /// На каком расстоянии от клетки хода перебираем ответы змеек не короче нас.
+    pub max_distance: u32,
+}
+
+impl Default for SafetySettings {
+    fn default() -> Self {
+        Self {
+            two_turn: true,
+            max_distance: 3,
         }
     }
 }
@@ -230,6 +287,8 @@ pub struct RolloutSettings {
     pub length_weight: f64,
     /// за единицу здоровья.
     pub health_weight: f64,
+    /// за выбывшего врага, если мы остались живы.
+    pub kill_weight: f64,
 }
 
 impl Default for RolloutSettings {
@@ -241,6 +300,7 @@ impl Default for RolloutSettings {
             territory_cap: 2.0,
             length_weight: 2.0,
             health_weight: 0.05,
+            kill_weight: 8.0,
         }
     }
 }
@@ -305,6 +365,19 @@ impl Settings {
         range("rollout.territory_cap", r.territory_cap, 0.0, 50.0)?;
         range("rollout.length_weight", r.length_weight, 0.0, 1000.0)?;
         range("rollout.health_weight", r.health_weight, 0.0, 1000.0)?;
+        range("rollout.kill_weight", r.kill_weight, 0.0, 1000.0)?;
+        range(
+            "hunt.min_territory_ratio",
+            self.hunt.min_territory_ratio,
+            0.0,
+            50.0,
+        )?;
+        range(
+            "squeeze.min_territory_ratio",
+            self.squeeze.min_territory_ratio,
+            1.0,
+            50.0,
+        )?;
         if self.time.game_memory_minutes == 0 {
             return Err("time.game_memory_minutes: нужна хотя бы 1 минута".into());
         }
@@ -327,6 +400,26 @@ impl Settings {
                 "survive.priority = {}: запасная стратегия должна быть ниже всех остальных",
                 self.survive.priority
             ));
+        }
+        let is_enabled = |name| self.strategies.enabled.iter().any(|s| s.trim() == name);
+        if is_enabled("escape")
+            && !(self.eat.priority_grow.max(self.hunt.priority) < self.escape.priority
+                && self.escape.priority < hungry)
+        {
+            return Err("escape.priority: должен быть выше роста и охоты и ниже голода".into());
+        }
+        let squeeze = &self.squeeze;
+        if is_enabled("squeeze")
+            && !(self.hunt.priority < squeeze.priority_group
+                && self.eat.priority_grow < squeeze.priority_duel
+                && squeeze.priority_group.max(squeeze.priority_duel) < squeeze.priority_mate
+                && squeeze.priority_mate < hungry)
+        {
+            return Err(
+                "приоритеты [squeeze]: в группе выше охоты, в дуэли выше роста; \
+                 мат выше обоих, но ниже голода"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -502,6 +595,16 @@ mod tests {
         let err = from_sources(Some("[hunt]\npriority = 95"), &no_env).unwrap_err();
         assert!(err.contains("голод"), "{err}");
         assert!(from_sources(Some("[survive]\npriority = 45"), &no_env).is_err());
+        assert!(from_sources(Some("[escape]\npriority = 50"), &no_env).is_err());
+        assert!(from_sources(Some("[squeeze]\npriority_duel = 45"), &no_env).is_err());
+        assert!(from_sources(Some("[rollout]\nkill_weight = -1"), &no_env).is_err());
+    }
+
+    #[test]
+    fn older_strategy_lists_keep_their_priority_range() {
+        let file =
+            "[strategies]\nenabled = ['eat', 'hunt', 'survive']\n[eat]\npriority_hungry = 60";
+        assert!(from_sources(Some(file), &no_env).is_ok());
     }
 
     #[test]

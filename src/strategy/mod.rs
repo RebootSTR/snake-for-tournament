@@ -16,7 +16,9 @@ use crate::context::Context;
 use crate::geometry::Direction;
 
 pub mod eat;
+pub mod escape;
 pub mod hunt;
+pub mod squeeze;
 pub mod survive;
 
 pub trait Strategy: Send + Sync {
@@ -49,6 +51,8 @@ pub fn registry() -> Vec<Box<dyn Strategy>> {
     vec![
         Box::new(eat::Eat),
         Box::new(hunt::Hunt),
+        Box::new(escape::Escape),
+        Box::new(squeeze::Squeeze),
         Box::new(survive::Survive),
     ]
 }

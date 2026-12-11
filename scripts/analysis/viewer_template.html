@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Разбор игр Arena</title>
+<style>
+.viz-root {
+  --surface-1: var(--card, #fcfcfb);
+  --surface-2: var(--muted, #ecebe7);
+  --grid: var(--border, #e2e1dc);
+  --text-primary: var(--foreground, #0b0b0b);
+  --text-secondary: var(--muted-foreground, #52514e);
+  --text-muted: var(--muted-foreground, #8a8984);
+  --food: var(--foreground, #0b0b0b);
+  --critical: #d03b3b;
+  --accent-bg: var(--accent, #e3eefb);
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #5f5e58;
+}
+.viz-root[data-dark="1"] { --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #8f8e86; --critical: #e06060; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+.viz-root { font: 14px/1.4 var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif); color: var(--text-primary); max-width: 760px; }
+.top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.top select { max-width: 100%; flex: 1 1 340px; padding: 4px 6px; border: 1px solid var(--grid); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); font-size: 13px; }
+.tiles { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.tile { background: var(--surface-2); border-radius: 6px; padding: 4px 8px; }
+.tile b { font-size: 15px; margin-right: 4px; }
+.tile span { color: var(--text-secondary); font-size: 12px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { border: 1px solid var(--grid); background: var(--surface-1); color: var(--text-primary); border-radius: 12px; padding: 2px 8px; cursor: pointer; font-size: 12px; }
+.chip[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--series-1); }
+.board-wrap { background: var(--surface-1); border-radius: var(--radius, 8px); padding: 16px; display: flex; flex-direction: column; align-items: center; }
+#board { max-width: 100%; height: auto; }
+.controls { display: flex; gap: 4px; align-items: center; margin-top: 8px; flex-wrap: wrap; width: 100%; }
+.controls button, .toggles label { border: 1px solid var(--grid); background: var(--surface-1); color: var(--text-primary); border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 13px; }
+.controls input[type=range] { flex: 1; min-width: 160px; }
+.toggles { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; width: 100%; }
+.toggles label { display: inline-flex; gap: 4px; align-items: center; }
+.panel { background: var(--surface-1); border-radius: var(--radius, 8px); padding: 16px; margin-top: 10px; }
+h1 { font-size: 15px; margin: 0 0 4px; }
+h2 { font-size: 12px; margin: 12px 0 4px; color: var(--text-secondary); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+th { text-align: left; color: var(--text-secondary); font-weight: 600; padding: 3px 4px; border-bottom: 1px solid var(--grid); }
+td { padding: 3px 4px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+tr.row { cursor: pointer; }
+tr.row:hover, tr.row.current { background: var(--accent-bg); }
+.muted { color: var(--text-muted); }
+.sec { color: var(--text-secondary); }
+.swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; }
+.diff { background: var(--accent-bg); border-radius: 4px; padding: 0 4px; }
+.dead { color: var(--critical); font-weight: 600; }
+.note { background: var(--surface-2); border-radius: 6px; padding: 6px 8px; margin: 6px 0; font-size: 13px; }
+svg text { font: 600 13px var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); }
+.tip { position: fixed; pointer-events: none; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--grid); border-radius: 6px; padding: 4px 8px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); display: none; z-index: 10; }
+.hint { font-size: 12px; color: var(--text-muted); margin-top: 6px; }
+kbd { border: 1px solid var(--grid); border-radius: 3px; padding: 0 3px; font-size: 11px; }
+</style>
+</head>
+<body>
+<div class="viz-root" id="root">
+  <div class="tiles" id="tiles"></div>
+  <div class="top">
+    <select id="game-select" aria-label="Игра"></select>
+    <div class="chips" id="filters"></div>
+  </div>
+  <div class="top" id="moments-box" hidden><select id="moment-select" aria-label="Показательные моменты"></select></div>
+  <div class="board-wrap">
+    <svg id="board" role="img" aria-label="Поле игры"></svg>
+    <div class="controls">
+      <button id="b-start" title="К началу">⏮</button>
+      <button id="b-m10">−10</button>
+      <button id="b-m1">◀</button>
+      <button id="b-play">▶</button>
+      <button id="b-p1">▶︎1</button>
+      <button id="b-p10">+10</button>
+      <button id="b-death" title="За 5 ходов до нашей гибели">к гибели</button>
+      <input type="range" id="slider" min="0" max="0" value="0" aria-label="Ход">
+    </div>
+    <div class="toggles">
+      <label><input type="checkbox" id="t-terr" checked> территория</label>
+      <label><input type="checkbox" id="t-trace" checked> будущее по розыгрышу</label>
+      <label><input type="checkbox" id="t-actual" checked> что было на самом деле</label>
+    </div>
+    <div class="hint">Пунктир — будущее, которое разыграл бот (✕ — там он ждёт нашей гибели). Рамка — куда змейка пошла на самом деле. Клавиши: <kbd>←</kbd> <kbd>→</kbd>, с <kbd>Shift</kbd> — по 10 ходов, <kbd>Пробел</kbd> — пуск.</div>
+  </div>
+  <div class="panel" id="panel"></div>
+  <div class="tip" id="tip"></div>
+</div>
+<script type="application/json" id="data">/*__DATA__*/</script>
+<script>
+"use strict";
+const DATA = JSON.parse(document.getElementById("data").textContent);
+const N = 11, G = 13, OFF = 0x400, C = 44;
+const DIRS = {up: [0, 1], down: [0, -1], left: [-1, 0], right: [1, 0]};
+const ARROW = {up: "↑", down: "↓", left: "←", right: "→"};
+const CAUSE = {"head-collision": "голова в голову", "snake-collision": "чужое тело", "self-collision": "своё тело", "wall-collision": "стена", "out-of-health": "голод"};
+const STRAT = {eat: "eat (еда)", hunt: "hunt (охота)", survive: "survive (выживание)", fallback: "fallback"};
+const SVGNS = "http://www.w3.org/2000/svg";
+
+const dec = ch => { const i = ch.charCodeAt(0) - OFF; return [(i % G) - 1, Math.floor(i / G) - 1]; };
+const decList = s => Array.from(s || "").map(dec);
+const key = (x, y) => x + "," + y;
+const inside = (x, y) => x >= 0 && y >= 0 && x < N && y < N;
+
+let gi = 0, ti = 0, timer = null, hoverOutcome = null, filter = "all";
+
+function game() { return DATA.games[gi]; }
+function colorVar(slot) { return "var(--series-" + slot + ")"; }
+function snakeSlot(g, i) { return g.slots[i]; }
+function label(g, i) { return i === g.me ? "Я" : String(g.order.indexOf(i) + 1); }
+
+// ---------- территория (как grid::territory в боте) ----------
+function territory(bodies) {
+  const free = new Map();
+  bodies.forEach(b => { const L = b.length; b.forEach((c, k) => { const t = L - k, kk = key(c[0], c[1]); if (!free.has(kk) || free.get(kk) < t) free.set(kk, t); }); });
+  const time = new Map(), owner = new Map(), best = new Map();
+  let frontier = [];
+  bodies.forEach((b, si) => { if (!b.length) return; const h = b[0]; if (!inside(h[0], h[1])) return; const k = key(h[0], h[1]); time.set(k, 0); owner.set(k, si); best.set(k, b.length); frontier.push([h[0], h[1]]); });
+  let t = 0;
+  while (frontier.length) {
+    const next = [];
+    for (const [x, y] of frontier) {
+      const si = owner.get(key(x, y)); if (si === null || si === undefined) continue;
+      for (const [dx, dy] of Object.values(DIRS)) {
+        const nx = x + dx, ny = y + dy, nk = key(nx, ny);
+        if (!inside(nx, ny) || (free.get(nk) || 0) > t + 1) continue;
+        const L = bodies[si].length;
+        if (!time.has(nk)) { time.set(nk, t + 1); owner.set(nk, si); best.set(nk, L); next.push([nx, ny]); }
+        else if (time.get(nk) === t + 1 && owner.get(nk) !== si) {
+          if (L > best.get(nk)) { owner.set(nk, si); best.set(nk, L); }
+          else if (L === best.get(nk)) owner.set(nk, null);
+        }
+      }
+    }
+    frontier = next; t++;
+  }
+  const count = bodies.map(() => 0);
+  for (const [k, o] of owner) if (o !== null && o !== undefined && time.get(k) > 0) count[o]++;
+  return {owner, count};
+}
+
+// ---------- рисование ----------
+function el(name, attrs, parent) { const e = document.createElementNS(SVGNS, name); for (const a in attrs) e.setAttribute(a, attrs[a]); if (parent) parent.appendChild(e); return e; }
+const px = x => x * C + C / 2, py = y => (N - 1 - y) * C + C / 2;
+
+function frameAt(g, t) { return g.frames[Math.max(0, Math.min(t, g.frames.length - 1))]; }
+function bodiesOf(f) { return f.b.map(decList); }
+
+function draw() {
+  const g = game(), f = frameAt(g, ti), svg = document.getElementById("board");
+  svg.setAttribute("width", N * C); svg.setAttribute("height", N * C); svg.setAttribute("viewBox", `0 0 ${N * C} ${N * C}`);
+  svg.innerHTML = "";
+  const defs = el("defs", {}, svg);
+  const pat = el("pattern", {id: "hatch", width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)"}, defs);
+  el("rect", {width: 6, height: 6, fill: colorVar(4)}, pat);
+  el("line", {x1: 0, y1: 0, x2: 0, y2: 6, stroke: "var(--surface-1)", "stroke-width": 2}, pat);
+  const bodies = bodiesOf(f);
+  const alive = bodies.map((b, i) => b.length > 0 && !(f.dead && f.dead[i]));
+  const terr = territory(bodies.map((b, i) => alive[i] ? b : []));
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const o = terr.owner.get(key(x, y));
+    const r = el("rect", {x: x * C + 1, y: (N - 1 - y) * C + 1, width: C - 2, height: C - 2, rx: 4, fill: "var(--surface-2)"}, svg);
+    if (document.getElementById("t-terr").checked && o !== null && o !== undefined) {
+      el("rect", {x: x * C + 1, y: (N - 1 - y) * C + 1, width: C - 2, height: C - 2, rx: 4, fill: snakeSlot(g, o) === 4 ? "url(#hatch)" : colorVar(snakeSlot(g, o)), opacity: 0.16}, svg);
+    }
+    r.dataset.tip = `клетка ${x},${y}` + (o !== null && o !== undefined ? ` · территория: ${g.names[o]}` : "");
+  }
+  decList(f.food).forEach(([x, y]) => { const c = el("circle", {cx: px(x), cy: py(y), r: 7, fill: "var(--food)"}, svg); c.dataset.tip = "еда"; });
+  bodies.forEach((b, i) => {
+    if (!b.length) return;
+    const died = f.dead && f.dead[i];
+    const pts = b.filter(([x, y]) => inside(x, y)).map(([x, y]) => `${px(x)},${py(y)}`).join(" ");
+    const stroke = snakeSlot(g, i) === 4 ? "url(#hatch)" : colorVar(snakeSlot(g, i));
+    const line = el("polyline", {points: pts, fill: "none", stroke, "stroke-width": C * 0.62, "stroke-linecap": "round", "stroke-linejoin": "round", opacity: died ? 0.35 : 1}, svg);
+    line.dataset.tip = `${g.names[i]} · длина ${b.length} · здоровье ${f.h[i]}` + (died ? ` · выбыла: ${CAUSE[f.dead[i]] || f.dead[i]}` : "");
+    const [hx, hy] = b[0];
+    if (inside(hx, hy)) {
+      el("circle", {cx: px(hx), cy: py(hy), r: 11, fill: "var(--surface-1)", stroke: stroke, "stroke-width": 2}, svg);
+      const t = el("text", {x: px(hx), y: py(hy) + 4.5, "text-anchor": "middle", fill: "var(--text-primary)"}, svg); t.textContent = label(g, i);
+      if (died) { const d = el("text", {x: px(hx) + 13, y: py(hy) - 9, "text-anchor": "middle", fill: "var(--critical)"}, svg); d.textContent = "✕"; }
+    }
+  });
+  const ann = g.ann[f.t];
+  const next = g.frames[ti + 1];
+  if (ann && document.getElementById("t-actual").checked && next) {
+    bodiesOf(next).forEach((b, i) => {
+      if (!b.length || !alive[i]) return;
+      const [x, y] = b[0]; if (!inside(x, y)) return;
+      el("rect", {x: x * C + 5, y: (N - 1 - y) * C + 5, width: C - 10, height: C - 10, rx: 6, fill: "none", stroke: "var(--text-primary)", "stroke-width": 2, "stroke-dasharray": "3 3"}, svg).dataset.tip = `${g.names[i]}: куда пошла на самом деле`;
+    });
+  }
+  if (ann && document.getElementById("t-trace").checked && ann.o.length) {
+    const o = ann.o[hoverOutcome !== null ? hoverOutcome : ann.ci];
+    if (o) drawTrace(svg, g, f, bodies, o);
+  }
+}
+
+function drawTrace(svg, g, f, bodies, o) {
+  const steps = o[4];
+  bodies.forEach((b, i) => {
+    if (!b.length || (f.dead && f.dead[i])) return;
+    let prev = b[0];
+    const stroke = snakeSlot(g, i) === 4 ? "var(--text-secondary)" : colorVar(snakeSlot(g, i));
+    steps.forEach((s, k) => {
+      const ch = s[i]; if (!ch || ch === "·") return;
+      const [x, y] = dec(ch);
+      el("line", {x1: px(prev[0]), y1: py(prev[1]), x2: px(x), y2: py(y), stroke, "stroke-width": i === g.me ? 4 : 3, "stroke-dasharray": "6 4", "stroke-linecap": "round", opacity: 0.95}, svg);
+      const dot = el("circle", {cx: px(x), cy: py(y), r: i === g.me ? 6 : 5, fill: "var(--surface-1)", stroke, "stroke-width": 2}, svg);
+      dot.dataset.tip = `${g.names[i]}: через ${k + 1} ход(а) по розыгрышу`;
+      if (i === g.me && o[2] === k + 1) { const d = el("text", {x: px(x), y: py(y) + 5, "text-anchor": "middle", fill: "var(--critical)"}, svg); d.textContent = "✕"; d.dataset.tip = `розыгрыш: здесь мы погибаем (ход ${k + 1})`; }
+      prev = [x, y];
+    });
+  });
+}
+
+// ---------- панель ----------
+function fmtOutcome(o) { return o[2] ? `<span class="dead">гибель на ${o[2]}-м ходу</span>` : `оценка ${o[3]}`; }
+function panel() {
+  const g = game(), f = frameAt(g, ti), ann = g.ann[f.t];
+  const bodies = bodiesOf(f);
+  let h = `<h1>Игра <a href="https://arena.battlesnake.com/games/${g.id}" target="_blank" rel="noopener">${g.id.slice(0, 8)}</a> · место ${g.place} · ход ${f.t} из ${g.frames[g.frames.length - 1].t}</h1>`;
+  if (g.other) h += `<div class="note">Игра из серии ${g.other}: тогда играла другая версия бота, поэтому решений по ходам здесь нет.</div>`;
+  h += `<div class="sec">${g.deathTurn !== null ? `мы выбыли на ${g.deathTurn}-м ходу: ${CAUSE[g.cause] || g.cause}${g.killer ? " — " + g.killer : ""}` : "мы дожили до конца"}</div>`;
+  const mom = (DATA.moments || []).find(m => m.game === g.id && m.turn === f.t);
+  if (mom) h += `<div class="note"><b>Момент: ${mom.title}</b><br>${mom.note || ""}</div>`;
+  h += `<h2>Змейки</h2><table><tr><th></th><th>Змейка</th><th>Длина</th><th>Здор.</th><th>Модель в розыгрыше · прогноз хода</th></tr>`;
+  g.order.concat([g.me]).sort((a, b) => (a === g.me ? -1 : b === g.me ? 1 : 0)).forEach(i => {
+    const b = bodies[i];
+    const sw = snakeSlot(g, i) === 4 ? `background: repeating-linear-gradient(45deg, var(--series-4) 0 3px, var(--surface-1) 3px 5px)` : `background:${colorVar(snakeSlot(g, i))}`;
+    let model = "";
+    const op = ann && ann.op[i];
+    if (op) {
+      model = op[0];
+      if (op[1]) model += " · " + ["up", "down", "left", "right"].map((d, k) => [d, op[1][k]]).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([d, p]) => `${ARROW[d]} ${Math.round(p * 100)} %`).join(", ");
+    }
+    const status = f.dead && f.dead[i] ? `<span class="dead">выбыла: ${CAUSE[f.dead[i]] || f.dead[i]}</span>` : (!b.length ? `<span class="muted">выбыла раньше</span>` : model);
+    h += `<tr><td><span class="swatch" style="${sw}"></span>${label(g, i)}</td><td>${g.names[i]}${g.ranks[i] ? ` <span class="muted">#${g.ranks[i]}</span>` : ""}</td><td>${b.length || "—"}</td><td>${b.length ? f.h[i] : "—"}</td><td>${i === g.me ? "<span class=muted>это мы</span>" : status}</td></tr>`;
+  });
+  h += `</table>`;
+  if (ann) {
+    const changed = ann.u[0] !== ann.d[0] || ann.u[1] !== ann.d[1];
+    h += `<h2>Решение бота</h2>`;
+    h += `<div>Хотят: ${Object.entries(ann.w).map(([s, p]) => `${s} <b>${p === null ? "—" : p}</b>`).join(", ")} <span class="muted">(приоритет, — не нужна)</span></div>`;
+    h += `<div>По приоритету: <b>${ann.u[0]}</b> ${ARROW[ann.u[1]]}</div>`;
+    h += `<div>Розыгрыш выбрал: <b class="${changed ? "diff" : ""}">${ann.d[0]} ${ARROW[ann.d[1]]}</b>${changed ? " — поменял решение" : ""}</div>`;
+    const actual = g.frames[ti + 1] ? (() => { const nb = decList(g.frames[ti + 1].b[g.me]); const hb = bodies[g.me]; if (!nb.length || !hb.length) return null; const dx = nb[0][0] - hb[0][0], dy = nb[0][1] - hb[0][1]; return Object.keys(DIRS).find(d => DIRS[d][0] === dx && DIRS[d][1] === dy); })() : null;
+    if (actual && actual !== ann.d[1]) h += `<div class="note">В игре бот пошёл ${ARROW[actual]}, а повтор выбрал ${ARROW[ann.d[1]]} (бот на сервере мог не успеть досчитать).</div>`;
+    if (ann.o.length) {
+      h += `<h2>Розыгрыш на ${ann.o[0][4].length} ходов <span class="muted" style="text-transform:none;font-weight:400">· наведите на строку, чтобы увидеть её будущее</span></h2><table><tr><th>Стратегия</th><th>Первый ход</th><th>Итог</th></tr>`;
+      ann.o.forEach((o, k) => { h += `<tr class="row ${k === ann.ci ? "current" : ""}" data-o="${k}"><td>${k === ann.ci ? "<b>" + o[0] + "</b> ✓" : o[0]}</td><td>${ARROW[o[1]]}</td><td>${fmtOutcome(o)}</td></tr>`; });
+      h += `</table>`;
+      const errs = [];
+      const next = g.frames[ti + 1];
+      if (next) {
+        const o = ann.o[ann.ci]; const nb = bodiesOf(next);
+        g.order.forEach(i => { const s = o[4][0] && o[4][0][i]; if (!s || s === "·" || !nb[i].length) return; const [x, y] = dec(s); const [ax, ay] = nb[i][0]; errs.push(`${label(g, i)}: ${x === ax && y === ay ? "угадали ✓" : "не угадали ✗"}`); });
+      }
+      if (errs.length) h += `<div class="sec" style="margin-top:4px">Первый ход соперников по розыгрышу: ${errs.join(" · ")}</div>`;
+    }
+  } else {
+    h += `<div class="note">${g.deathTurn !== null && f.t >= g.deathTurn ? "Мы уже выбыли — игра продолжается без нас." : "Нет данных о решении на этом ходу."}</div>`;
+  }
+  const events = [];
+  if (f.dead) f.dead.forEach((c, i) => { if (c) events.push(`${label(g, i)} ${g.names[i]}: ${CAUSE[c] || c}${f.by && f.by[i] !== null && f.by[i] !== undefined && f.by[i] !== i ? " — от " + g.names[f.by[i]] : ""}`); });
+  if (events.length) h += `<h2>Выбыли на этом ходу</h2><div>${events.join("<br>")}</div>`;
+  const p = document.getElementById("panel"); p.innerHTML = h;
+  p.querySelectorAll("tr.row").forEach(r => {
+    r.addEventListener("mouseenter", () => { hoverOutcome = +r.dataset.o; draw(); });
+    r.addEventListener("mouseleave", () => { hoverOutcome = null; draw(); });
+  });
+}
+
+function render() { const s = document.getElementById("slider"); s.max = game().frames.length - 1; s.value = ti; draw(); panel(); try { history.replaceState(null, "", `#g=${game().id.slice(0, 8)}&t=${frameAt(game(), ti).t}`); } catch (e) {} markCurrent(); }
+function go(t) { ti = Math.max(0, Math.min(t, game().frames.length - 1)); render(); }
+function openGame(i, t) { gi = i; hoverOutcome = null; const g = game(); go(t !== undefined ? t : (g.deathTurn !== null ? Math.max(0, g.deathTurn - 10) : 0)); }
+
+// ---------- список игр ----------
+const FILTERS = [["all", "все"], ["head-collision", "голова в голову"], ["self-collision", "своё тело"], ["snake-collision", "чужое тело"], ["alive", "дожили"]];
+function gameTitle(g) { return (g.other ? `[${g.other}] ` : "") + `${g.id.slice(0, 8)} · место ${g.place} · ` + (g.deathTurn !== null ? `гибель на ${g.deathTurn}-м: ${CAUSE[g.cause] || g.cause}${g.killer ? " (" + g.killer + ")" : ""}` : "дожили до конца"); }
+function listGames() {
+  const sel = document.getElementById("game-select"); sel.innerHTML = "";
+  DATA.games.forEach((g, i) => {
+    if (filter === "alive" ? g.deathTurn !== null : filter !== "all" && g.cause !== filter) return;
+    const o = document.createElement("option"); o.value = i; o.textContent = gameTitle(g); sel.appendChild(o);
+  });
+  markCurrent();
+}
+function markCurrent() { const sel = document.getElementById("game-select"); if ([...sel.options].some(o => +o.value === gi)) sel.value = gi; }
+
+function detectTheme() {
+  let c = getComputedStyle(document.body).backgroundColor;
+  if (!c || /rgba\(0, 0, 0, 0\)|transparent/.test(c)) c = getComputedStyle(document.documentElement).backgroundColor;
+  const m = /rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)/.exec(c || "");
+  let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  if (m && (m[4] === undefined || +m[4] > 0)) dark = (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) < 128;
+  document.getElementById("root").dataset.dark = dark ? "1" : "0";
+}
+
+function init() {
+  detectTheme();
+  document.getElementById("tiles").innerHTML = `<div class="tile"><b>${DATA.series}</b></div>` + DATA.tiles.map(([v, l]) => `<div class="tile"><b>${v}</b><span>${l}</span></div>`).join("");
+  const fl = document.getElementById("filters");
+  FILTERS.forEach(([k, l]) => { const b = document.createElement("button"); b.className = "chip"; b.textContent = l; b.setAttribute("aria-pressed", k === filter); b.addEventListener("click", () => { filter = k; fl.querySelectorAll(".chip").forEach(c => c.setAttribute("aria-pressed", c === b)); listGames(); const sel = document.getElementById("game-select"); if (sel.options.length && +sel.value !== gi) openGame(+sel.options[0].value); }); fl.appendChild(b); });
+  document.getElementById("game-select").addEventListener("change", e => openGame(+e.target.value));
+  if (DATA.moments && DATA.moments.length) {
+    document.getElementById("moments-box").hidden = false;
+    const sel = document.getElementById("moment-select");
+    sel.innerHTML = `<option value="">Показательные моменты…</option>` + DATA.moments.map((m, k) => `<option value="${k}">${m.title} — ${m.game.slice(0, 8)}, ход ${m.turn}</option>`).join("");
+    sel.addEventListener("change", e => { if (e.target.value === "") return; const m = DATA.moments[+e.target.value]; const gIdx = DATA.games.findIndex(g => g.id === m.game); if (gIdx < 0) return; DATA.games.forEach(g => delete g.moment); DATA.games[gIdx].moment = m; openGame(gIdx, Math.max(0, DATA.games[gIdx].frames.findIndex(f => f.t === m.turn))); });
+  }
+  listGames();
+  const b = (id, fn) => document.getElementById(id).addEventListener("click", fn);
+  b("b-start", () => go(0)); b("b-m10", () => go(ti - 10)); b("b-m1", () => go(ti - 1)); b("b-p1", () => go(ti + 1)); b("b-p10", () => go(ti + 10));
+  b("b-death", () => { const g = game(); if (g.deathTurn !== null) go(g.frames.findIndex(f => f.t === g.deathTurn) - 5); });
+  b("b-play", togglePlay);
+  document.getElementById("slider").addEventListener("input", e => go(+e.target.value));
+  ["t-terr", "t-trace", "t-actual"].forEach(id => document.getElementById(id).addEventListener("change", draw));
+  document.addEventListener("keydown", e => {
+    if (e.target && e.target.tagName === "SELECT") return;
+    if (e.key === "ArrowLeft") { go(ti - (e.shiftKey ? 10 : 1)); e.preventDefault(); }
+    else if (e.key === "ArrowRight") { go(ti + (e.shiftKey ? 10 : 1)); e.preventDefault(); }
+    else if (e.key === " ") { togglePlay(); e.preventDefault(); }
+  });
+  const tip = document.getElementById("tip");
+  document.getElementById("board").addEventListener("mousemove", e => { const t = e.target.dataset && e.target.dataset.tip; if (!t) { tip.style.display = "none"; return; } tip.textContent = t; tip.style.display = "block"; tip.style.left = e.clientX + 12 + "px"; tip.style.top = e.clientY + 12 + "px"; });
+  document.getElementById("board").addEventListener("mouseleave", () => { tip.style.display = "none"; });
+  const m = /g=([0-9a-f]+)&t=(\d+)/.exec(location.hash);
+  const start = DATA.start ? /g=([0-9a-f]+)&t=(\d+)/.exec(DATA.start) : null;
+  const want = m || start;
+  if (want) { const i = DATA.games.findIndex(g => g.id.startsWith(want[1])); if (i >= 0) { gi = i; markCurrent(); go(Math.max(0, game().frames.findIndex(f => f.t === +want[2]))); return; } }
+  openGame(0);
+}
+function togglePlay() { const btn = document.getElementById("b-play"); if (timer) { clearInterval(timer); timer = null; btn.textContent = "▶"; return; } btn.textContent = "⏸"; timer = setInterval(() => { if (ti >= game().frames.length - 1) { togglePlay(); return; } go(ti + 1); }, 350); }
+init();
+</script>
+</body>
+</html>

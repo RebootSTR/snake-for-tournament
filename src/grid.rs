@@ -5,8 +5,6 @@
 //! (хвост — через 1). Повторы сегментов после еды и на старте учитываются сами собой,
 //! потому что берётся максимум.
 
-use std::collections::VecDeque;
-
 use crate::api::{Board, Coord};
 
 /// Значение расстояния для недостижимой клетки.
@@ -82,24 +80,39 @@ impl Grid {
     /// Индекс — `Grid::index`, недостижимые клетки — `UNREACHABLE`.
     /// Сама `start` не проверяется: это забота вызывающего кода.
     pub fn distances(&self, start: Coord, start_turn: u16) -> Vec<u16> {
+        self.flood(start, start_turn, self.cells()).0
+    }
+
+    /// Хватает ли места: останавливаем заливку, как только нашли нужное число клеток.
+    pub(crate) fn has_space(&self, start: Coord, start_turn: u16, needed: usize) -> bool {
+        needed <= self.cells() && self.flood(start, start_turn, needed).1 >= needed
+    }
+
+    fn flood(&self, start: Coord, start_turn: u16, limit: usize) -> (Vec<u16>, usize) {
         let mut dist = vec![UNREACHABLE; self.cells()];
         let Some(s) = self.index(start) else {
-            return dist;
+            return (dist, 0);
         };
         dist[s] = 0;
-        let mut queue = VecDeque::from([start]);
-        while let Some(c) = queue.pop_front() {
-            let d = dist[self.index(c).expect("в очереди только клетки поля")];
-            for n in c.neighbors() {
+        let mut queue = Vec::with_capacity(limit);
+        queue.push(s);
+        let mut front = 0;
+        while let Some(&c) = queue.get(front) {
+            if queue.len() >= limit {
+                break;
+            }
+            front += 1;
+            let d = dist[c];
+            for n in self.coord(c).neighbors() {
                 let Some(ni) = self.index(n) else { continue };
                 if dist[ni] != UNREACHABLE || self.free_after[ni] > start_turn + d + 1 {
                     continue;
                 }
                 dist[ni] = d + 1;
-                queue.push_back(n);
+                queue.push(ni);
             }
         }
-        dist
+        (dist, queue.len())
     }
 
     /// Сколько клеток достижимо из `start`, включая её саму: «простор» после хода.
@@ -121,6 +134,10 @@ pub fn count_reachable(dist: &[u16]) -> usize {
 /// Дальше змейка расходится только из своих клеток. Клетки голов не считаются.
 pub fn territory(board: &Board) -> Vec<usize> {
     let grid = Grid::build(board, |_| 0);
+    territory_on(board, &grid)
+}
+
+pub(crate) fn territory_on(board: &Board, grid: &Grid) -> Vec<usize> {
     let lengths: Vec<usize> = board.snakes.iter().map(|s| s.body.len()).collect();
     let mut time = vec![UNREACHABLE; grid.cells()];
     // Владелец клетки и длина самой длинной змейки, которая пришла в неё первой.
@@ -137,8 +154,8 @@ pub fn territory(board: &Board) -> Vec<usize> {
     }
     let mut count = vec![0; board.snakes.len()];
     let mut t = 0u16;
+    let mut next = Vec::new();
     while !frontier.is_empty() {
-        let mut next = Vec::new();
         for &c in &frontier {
             let Some(si) = owner[c] else { continue };
             for n in grid.coord(c).neighbors() {
@@ -166,7 +183,8 @@ pub fn territory(board: &Board) -> Vec<usize> {
                 count[si] += 1;
             }
         }
-        frontier = next;
+        std::mem::swap(&mut frontier, &mut next);
+        next.clear();
         t += 1;
     }
     count

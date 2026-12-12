@@ -49,11 +49,16 @@ class ArenaHistoryTest(unittest.TestCase):
                 for data in (game, pilot):
                     (folder / "details" / (data["id"] + ".json")).write_text(json.dumps(data))
                 (folder / "results.jsonl").write_text((json.dumps({"id": game["id"]}) + "\n") * 2)
-            args = Namespace(expected=100, version="build", variant="base", note=None)
+            args = Namespace(expected=None, version="build", variant="base", note=None)
             series = {}
             with patch("builtins.print"):
-                for _ in range(2):
-                    arena_history.update(series, games / "one", args)
+                arena_history.update(series, games / "one", args)
+                self.assertEqual(series["one"]["expected"], 20)
+                args.expected = 100
+                arena_history.update(series, games / "one", args)
+                args.expected = None
+                arena_history.update(series, games / "one", args)
+                self.assertEqual(series["one"]["expected"], 100)
                 with self.assertRaises(ValueError):
                     arena_history.update(series, games / "two", args)
             self.assertEqual(series["one"]["ids"], [game["id"]])

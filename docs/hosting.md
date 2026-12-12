@@ -49,6 +49,14 @@
 - Replit MCP позволяет публиковать проект по команде из MCP-клиента после авторизации OAuth. [Replit MCP](https://docs.replit.com/platforms/mcp-server)
 - Для автодеплоя из GitHub после успешного CI есть Railway с настройкой Wait for CI. Для постоянной работы сервиса оставляем Serverless выключенным. [Автодеплой Railway](https://docs.railway.com/deployments/github-autodeploys#wait-for-ci) · [Serverless](https://docs.railway.com/deployments/serverless)
 
+## Доступы для серий Arena
+
+На этом Mac два секрета для `FatTastySnakie` хранятся в личной Связке ключей. Запись `snake-battle.arena` используется только для API Arena, `snake-battle.replit` — для `/admin/settings` опубликованного бота. Второй ключ управляет конфигурацией змейки и не даёт доступа к кабинету или логам Replit.
+
+Перед запуском проверьте доступы командой `python3 -I scripts/arena_access.py check`. Она проверяет регистрацию змейки и читает настройки без создания матчей и вывода токенов. Проверить один сервис можно с аргументом `check arena` или `check replit`. Для скриптов с импортом из `scripts` используйте `arena_access.read("arena")` и `arena_access.read("replit")` внутри процесса. Значения не записывайте в файлы прогона и не передавайте в аргументах команд.
+
+Если ключ заменили, обновите только соответствующую запись через `python3 -I scripts/arena_access.py save arena` или `python3 -I scripts/arena_access.py save replit`. Ввод в терминале скрыт. Для защищённого ввода T3 передайте утилите путь к одноразовому файлу через `--file`. Утилита проверяет доступ перед сохранением. При недоступности Связки ключей в песочнице сначала проверьте доступ из разрешённой среды macOS.
+
 ## Настройки для экспериментов без публикации кода
 
 Один раз опубликуйте версию сервера с этим API. Сгенерируйте ключ командой `openssl rand -hex 32` и добавьте его в Replit **Publishing → Adjust settings → Deployment secrets** под именем `SNAKE_SETTINGS_TOKEN`. Без этого секрета маршрут `/admin/settings` отсутствует. Для следующих экспериментов достаточно HTTPS-запроса.

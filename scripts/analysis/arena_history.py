@@ -5,7 +5,7 @@ python3 scripts/analysis/arena_history.py games/<серия>   # повторн�
 python3 scripts/analysis/arena_history.py --refresh       # пересчитать все местные серии
 
 При одинаковых --version и --variant график объединяет запуски в один столбец.
-Укажите --expected для серий, рассчитанных на другое число игр, и --note для
+Укажите --expected для серий, рассчитанных на другое число игр (по умолчанию 20), и --note для
 подробностей о настройках или проверке публикации. Подробные записи остаются в games/.
 """
 import argparse
@@ -81,7 +81,7 @@ def update(series, folder, args):
     variant = args.variant or previous.get("variant")
     if not version or not variant:
         raise ValueError("Для новой серии задайте --version и --variant")
-    expected = args.expected if args.expected is not None else previous.get("expected", 100)
+    expected = args.expected if args.expected is not None else previous.get("expected", 20)
     stats = read_series(folder)
     games = set(stats["ids"])
     if len(games) > expected:

@@ -137,6 +137,34 @@ fn survives(ctx: &Context, board: &Board, dir: Direction, depth: u32) -> Option<
         return Some(grid.has_space(cell, 1, us.length));
     }
 
+    for next in replies(board, &grid, me, dir) {
+        if !next.snakes.iter().any(|s| s.id == us.id) {
+            return Some(false);
+        }
+        if next.snakes.len() == 1 {
+            continue;
+        }
+        let mut found = false;
+        for d in Direction::ALL {
+            if survives(ctx, &next, d, depth - 1)? {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// Совместные ответы на фиксированный ход для Standard с 2–4 змейками.
+pub(super) fn replies(
+    board: &Board,
+    grid: &Grid,
+    me: usize,
+    dir: Direction,
+) -> impl Iterator<Item = Board> {
     // До трёх соперников, обычно не более трёх ходов на каждого. Если
     // легального ответа нет, движок всё равно перемещает змейку.
     let mut choices = [[Direction::Up; 4]; 4];
@@ -160,32 +188,16 @@ fn survives(ctx: &Context, board: &Board, dir: Direction, depth: u32) -> Option<
         }
         combinations *= counts[i];
     }
-    let mut moves = [dir; 4];
-    for mut combination in 0..combinations {
+    (0..combinations).map(move |mut combination| {
+        let mut moves = [dir; 4];
         for i in 0..board.snakes.len() {
             moves[i] = choices[i][combination % counts[i]];
             combination /= counts[i];
         }
         let mut next = board.clone();
-        let out = sim::step(&mut next, &moves[..board.snakes.len()]);
-        if out.iter().any(|e| e.id == us.id) {
-            return Some(false);
-        }
-        if next.snakes.len() == 1 {
-            continue;
-        }
-        let mut found = false;
-        for d in Direction::ALL {
-            if survives(ctx, &next, d, depth - 1)? {
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            return Some(false);
-        }
-    }
-    Some(true)
+        sim::step(&mut next, &moves[..board.snakes.len()]);
+        next
+    })
 }
 
 #[cfg(test)]

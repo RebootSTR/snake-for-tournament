@@ -27,8 +27,10 @@ use crate::strategy::Strategy;
 use crate::tactics;
 use crate::team::Team;
 
+mod control;
 mod duel;
 mod group;
+mod growth;
 
 /// Всё, что нужно розыгрышу помимо обстановки.
 pub struct Inputs<'a> {
@@ -146,10 +148,19 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
         });
     }
 
+    // Дополнительный прогноз нужен и тогда, когда бонус может сменить лучший ход.
+    let control = control::bonuses(ctx, &outcomes);
     let mut checked_pressure = false;
     if best_outcome(&outcomes).is_some_and(|best| {
         outcomes.iter().any(|o| o.first != best.first)
-            && (matches!(best.strategy, "hunt" | "squeeze")
+            && (control.is_some_and(|bonus| {
+                outcomes.iter().any(|o| {
+                    bonus[o.first as usize] > bonus[best.first as usize]
+                        && o.died_at.is_none()
+                        && o.score + bonus[o.first as usize]
+                            >= best.score + bonus[best.first as usize]
+                })
+            }) || matches!(best.strategy, "hunt" | "squeeze")
                 || ctx.opponents.iter().any(|o| {
                     o.length < ctx.me.length && o.head.is_adjacent(ctx.move_info(best.first).target)
                 }))
@@ -177,6 +188,12 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
                     outcome.died_at = pressure.died_at;
                     outcome.score = pressure.score;
                     outcome.trace = pressure.trace;
+                }
+                // Сравниваем позиции только после полного расчёта обоих прогнозов.
+                if outcome.died_at.is_none()
+                    && let Some(bonuses) = &control
+                {
+                    outcome.score += bonuses[outcome.first as usize];
                 }
             }
         }
@@ -615,10 +632,11 @@ fn score(gs: &GameState, ctx: &Context, died_at: Option<u32>, below: usize, kill
             pressure = squeeze.duel_pressure * (1.0 - areas[1 - i] as f64 / reserve);
         }
     }
+    let (length, health) = growth::effective(ctx, gs, i, territory, length, health);
     // Территория сверх запаса (`territory_cap` × наша длина) ничего не добавляет: розыгрыш
     // должен уводить от ловушек, а не менять цели стратегий. 0 — без ограничения.
     if w.territory_cap > 0.0 {
-        territory = territory.min(w.territory_cap * length as f64);
+        territory = territory.min(w.territory_cap * length);
     }
     let longest_other = gs
         .board
@@ -629,8 +647,8 @@ fn score(gs: &GameState, ctx: &Context, died_at: Option<u32>, below: usize, kill
         .max()
         .unwrap_or(0);
     w.territory_weight * territory
-        + w.length_weight * (length as f64 - longest_other as f64)
-        + w.health_weight * f64::from(health)
+        + w.length_weight * (length - longest_other as f64)
+        + w.health_weight * health
         + w.kill_weight * kills as f64
         + pressure
 }

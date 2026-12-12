@@ -29,6 +29,7 @@ pub struct Settings {
     pub hunt: HuntSettings,
     pub escape: EscapeSettings,
     pub squeeze: SqueezeSettings,
+    pub control: ControlSettings,
     pub survive: SurviveSettings,
     pub safety: SafetySettings,
     pub forecast: ForecastSettings,
@@ -91,6 +92,10 @@ pub struct EatSettings {
     pub health_margin: i32,
     /// На сколько хотим быть длиннее самого длинного соперника.
     pub length_lead: usize,
+    /// Перевес, при котором перестаём награждать лишний рост в дуэли.
+    pub duel_lead_limit: usize,
+    /// Длина, при которой в тесноте перестаём награждать лишний рост в дуэли.
+    pub duel_size_limit: usize,
     /// Приоритет при голоде.
     pub priority_hungry: u32,
     /// Приоритет, когда хотим расти.
@@ -104,6 +109,8 @@ impl Default for EatSettings {
         Self {
             health_margin: 10,
             length_lead: 2,
+            duel_lead_limit: 0,
+            duel_size_limit: 0,
             priority_hungry: priority::URGENT,
             priority_grow: priority::NORMAL,
             rival_heading_min: 0.1,
@@ -168,6 +175,15 @@ impl Default for SqueezeSettings {
             priority_mate: 80,
         }
     }
+}
+
+/// Отдельные поправки к розыгрышу по числу живых и перевесу в длине.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ControlSettings {
+    pub duel_press: f64,
+    pub duel_recover: f64,
+    pub trio_setup: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -476,6 +492,13 @@ impl Settings {
                 range(&format!("{section}.{field}"), value, min, max)?;
             }
         }
+        for (name, value) in [
+            ("control.duel_press", self.control.duel_press),
+            ("control.duel_recover", self.control.duel_recover),
+            ("control.trio_setup", self.control.trio_setup),
+        ] {
+            range(name, value, 0.0, 1000.0)?;
+        }
         range(
             "hunt.min_territory_ratio",
             self.hunt.min_territory_ratio,
@@ -493,6 +516,10 @@ impl Settings {
         }
         if self.eat.health_margin < 0 {
             return Err("eat.health_margin: не может быть меньше 0".into());
+        }
+        if self.eat.duel_lead_limit != 0 && self.eat.duel_lead_limit <= self.eat.length_lead.max(1)
+        {
+            return Err("eat.duel_lead_limit должен быть нулём или выше length_lead и 1".into());
         }
 
         // Инварианты приоритетов (см. README стратегий): голод важнее всего остального,
@@ -682,6 +709,21 @@ mod tests {
     }
 
     #[test]
+    fn control_modes_are_opt_in_and_independent() {
+        let baseline = from_sources(Some(REPO_FILE), &no_env).unwrap();
+        assert_eq!(baseline.control, ControlSettings::default());
+        for key in ["duel_press", "duel_recover", "trio_setup"] {
+            let text = format!("[control]\n{key} = -1");
+            let err = from_sources(Some(&text), &no_env).unwrap_err();
+            assert!(err.contains(&format!("control.{key}")));
+        }
+        let live = from_sources(Some("[control]\nduel_press = 8"), &no_env).unwrap();
+        assert_eq!(live.control.duel_press, 8.0);
+        assert_eq!(live.control.duel_recover, 0.0);
+        assert_eq!(live.control.trio_setup, 0.0);
+    }
+
+    #[test]
     fn repo_file_is_valid_and_lists_every_setting() {
         from_sources(Some(REPO_FILE), &no_env).unwrap();
         let file: Table = REPO_FILE.parse().unwrap();
@@ -700,6 +742,8 @@ mod tests {
     #[test]
     fn typos_and_bad_values_are_errors() {
         assert!(from_sources(Some("[eat]\nhealth_marjin = 5"), &no_env).is_err());
+        assert!(from_sources(Some("[eat]\nduel_lead_limit = 2"), &no_env).is_err());
+        assert!(from_sources(Some("[eat]\nduel_size_limit = -1"), &no_env).is_err());
         assert!(from_sources(Some("[eat]\nhealth_margin = \"много\""), &no_env).is_err());
         assert!(from_sources(Some("[strategies]\nenabled = [\"fly\"]"), &no_env).is_err());
         let err = from_sources(Some("[hunt]\npriority = 95"), &no_env).unwrap_err();

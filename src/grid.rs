@@ -140,6 +140,18 @@ pub fn territory(board: &Board) -> Vec<usize> {
 }
 
 pub(crate) fn territory_on(board: &Board, grid: &Grid) -> Vec<usize> {
+    claims(board, grid).count
+}
+
+/// Результаты той же заливки для оценки подходов к еде и центру.
+/// Головы принадлежат своим змейкам с нулевого хода, но в count не входят.
+pub(crate) struct Claims {
+    pub count: Vec<usize>,
+    pub owner: Vec<Option<usize>>,
+    pub time: Vec<u16>,
+}
+
+pub(crate) fn claims(board: &Board, grid: &Grid) -> Claims {
     let lengths: Vec<usize> = board.snakes.iter().map(|s| s.body.len()).collect();
     let mut time = vec![UNREACHABLE; grid.cells()];
     // Владелец клетки и длина самой длинной змейки, которая пришла в неё первой.
@@ -189,7 +201,7 @@ pub(crate) fn territory_on(board: &Board, grid: &Grid) -> Vec<usize> {
         next.clear();
         t += 1;
     }
-    count
+    Claims { count, owner, time }
 }
 
 #[cfg(test)]

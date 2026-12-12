@@ -201,6 +201,12 @@ pub struct ControlSettings {
     pub duel_defense_ratio: f64,
     pub duel_press: f64,
     pub duel_recover: f64,
+    pub duel_fixed_cap: bool,
+    pub duel_space_weight: f64,
+    pub duel_food_weight: f64,
+    pub duel_food_horizon: u16,
+    pub duel_hold_depth: u32,
+    pub duel_hold_budget_ms: u32,
     pub trio_setup: f64,
 }
 
@@ -217,6 +223,12 @@ impl Default for ControlSettings {
             duel_defense_ratio: 1.0,
             duel_press: 0.0,
             duel_recover: 0.0,
+            duel_fixed_cap: false,
+            duel_space_weight: 0.0,
+            duel_food_weight: 0.0,
+            duel_food_horizon: 8,
+            duel_hold_depth: 5,
+            duel_hold_budget_ms: 12,
             trio_setup: 0.0,
         }
     }
@@ -562,10 +574,30 @@ impl Settings {
             ),
             ("control.duel_press", self.control.duel_press),
             ("control.duel_recover", self.control.duel_recover),
+            ("control.duel_space_weight", self.control.duel_space_weight),
+            ("control.duel_food_weight", self.control.duel_food_weight),
             ("control.trio_setup", self.control.trio_setup),
         ] {
             range(name, value, 0.0, 1000.0)?;
         }
+        range(
+            "control.duel_food_horizon",
+            self.control.duel_food_horizon.into(),
+            1.0,
+            100.0,
+        )?;
+        range(
+            "control.duel_hold_depth",
+            self.control.duel_hold_depth.into(),
+            1.0,
+            5.0,
+        )?;
+        range(
+            "control.duel_hold_budget_ms",
+            self.control.duel_hold_budget_ms.into(),
+            1.0,
+            500.0,
+        )?;
         range(
             "control.duel_exit_horizon",
             self.control.duel_exit_horizon.into(),

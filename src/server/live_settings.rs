@@ -109,6 +109,71 @@ fn merge(base: &mut Table, revision: Table) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn duel_position_profile_is_atomic_and_resettable() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            crate::appearance::AppearanceStore::load_file(dir.path().join("look.toml")).await;
+        let base: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        let app = AppState::with_appearance(base.clone(), store).unwrap();
+        let token = "a".repeat(64);
+        let admin = router(app.clone(), &token).unwrap();
+        let send = |method, body: &'static str| {
+            let request = Request::builder()
+                .method(method)
+                .uri("/admin/settings")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(body))
+                .unwrap();
+            admin.clone().oneshot(request)
+        };
+        let existing = app.game("before".to_owned());
+        let profile = include_str!("../../scripts/duel-position.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        let enabled = app.game("after".to_owned());
+        let cfg = &enabled.config.settings;
+        assert!(cfg.control.duel_fixed_cap);
+        assert_eq!(cfg.control.duel_space_weight, 24.0);
+        assert_eq!(cfg.control.duel_food_weight, 4.0);
+        assert_eq!(cfg.control.trio_setup, base.control.trio_setup);
+        assert_eq!(cfg.eat, base.eat);
+        assert_eq!(existing.config.settings, base);
+        for invalid in [
+            "control.duel_fixed_cap=1",
+            "control.duel_space_weight=-1",
+            "control.duel_food_weight=nan",
+            "control.duel_food_horizon=0",
+            "control.duel_hold_depth=6",
+            "control.duel_hold_budget_ms=0",
+        ] {
+            assert_eq!(
+                send("PUT", invalid).await.unwrap().status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+            assert_eq!(app.current().revision, enabled.config.revision);
+        }
+        let changed = "[control]\nduel_hold_depth=3\nduel_hold_budget_ms=7\nduel_food_horizon=6\nduel_food_weight=1.5";
+        assert_eq!(send("PUT", changed).await.unwrap().status(), StatusCode::OK);
+        let now = app.current();
+        let c = &now.settings.control;
+        assert_eq!(
+            (
+                c.duel_hold_depth,
+                c.duel_hold_budget_ms,
+                c.duel_food_horizon
+            ),
+            (3, 7, 6)
+        );
+        assert_eq!(c.duel_food_weight, 1.5);
+        assert!(!c.duel_fixed_cap);
+        assert_eq!(send("DELETE", "").await.unwrap().status(), StatusCode::OK);
+        assert_eq!(app.current().settings, base);
+        assert_eq!(app.game("after".to_owned()).config.settings, *cfg);
+    }
+
     #[test]
     fn phase_experiments_can_be_changed_independently() {
         let baseline = Settings::default();

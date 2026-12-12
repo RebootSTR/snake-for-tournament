@@ -32,6 +32,7 @@ mod control;
 mod duel;
 mod group;
 mod growth;
+mod position;
 
 /// Всё, что нужно розыгрышу помимо обстановки.
 pub struct Inputs<'a> {
@@ -176,10 +177,14 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
     }
 
     // Дополнительный прогноз нужен и тогда, когда бонус может сменить лучший ход.
-    let control = match (control::bonuses(ctx, &outcomes), access) {
-        (Some(a), Some(b)) => Some(std::array::from_fn(|i| a[i] + b[i])),
-        (a, b) => a.or(b),
-    };
+    let control = [
+        control::bonuses(ctx, &outcomes),
+        access,
+        position::bonuses(ctx, &outcomes),
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(|a, b| std::array::from_fn(|i| a[i] + b[i]));
     let mut checked_pressure = false;
     if best_outcome(&outcomes).is_some_and(|best| {
         defend
@@ -757,7 +762,12 @@ fn score(gs: &GameState, ctx: &Context, died_at: Option<u32>, below: usize, kill
     // Территория сверх запаса (`territory_cap` × наша длина) ничего не добавляет: розыгрыш
     // должен уводить от ловушек, а не менять цели стратегий. 0 — без ограничения.
     if w.territory_cap > 0.0 {
-        territory = territory.min(w.territory_cap * length);
+        let cap_length = if ctx.settings.control.duel_fixed_cap && position::ahead(ctx) {
+            ctx.me.length as f64
+        } else {
+            length
+        };
+        territory = territory.min(w.territory_cap * cap_length);
     }
     let longest_other = gs
         .board

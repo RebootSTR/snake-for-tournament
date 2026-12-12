@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Мониторинг · Battlesnake</title>
   <link rel="stylesheet" href="/monitor/ui.css">
-  <script src="/monitor/ui.js" defer></script>
+  <script type="module" src="/monitor/ui.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -97,6 +97,17 @@
         <h1>Игры</h1>
         <span id="game-count" class="count" aria-label="Количество показанных игр">0</span>
       </header>
+      <section id="results" aria-label="Итоги игр в этой вкладке" hidden>
+        <dl class="totals">
+          <div><dt>Завершено</dt><dd id="finished"></dd></div>
+          <div><dt>Победы</dt><dd id="wins"></dd></div>
+          <div><dt>Поражения</dt><dd id="losses"></dd></div>
+          <div><dt>Доля побед</dt><dd id="win-rate"></dd></div>
+          <div><dt>Ходов за игру</dt><dd id="avg-turns"></dd></div>
+          <div><dt>Точность прогноза</dt><dd id="accuracy"></dd></div>
+        </dl>
+        <p>Только игры с финальным полем в этой вкладке. <span id="prediction-count"></span></p>
+      </section>
       <div id="empty" class="empty" role="status">
         <strong>Ждём следующий ход</strong>
         <p>Поля появятся, когда сервер получит новые события матчей.</p>
@@ -119,6 +130,47 @@
       </div>
       <canvas class="board"></canvas>
       <input class="timeline" type="range" min="0" max="0" value="0" aria-label="Ход матча" disabled>
+      <div class="final" hidden>
+        <button type="button" class="secondary last-move">← Последнее решение</button>
+        <span class="game-hits"></span>
+      </div>
+      <section class="analysis" aria-label="Решение бота" hidden>
+        <select class="perspective" aria-label="Чьё решение показать" hidden></select>
+        <div class="views" role="group" aria-label="Что показать на поле" hidden>
+          <button type="button" data-view="rollout">Розыгрыш</button>
+          <button type="button" data-view="forecast">Прогноз на ход</button>
+        </div>
+        <div class="rollout" hidden>
+          <select class="variant" aria-label="Вариант розыгрыша"></select>
+          <div class="steps" role="group" aria-label="Сколько шагов показать">
+            <button type="button" class="earlier" aria-label="На шаг меньше">−</button>
+            <output class="depth"></output>
+            <button type="button" class="later" aria-label="На шаг больше">+</button>
+          </div>
+          <p class="outcome"></p>
+        </div>
+        <div class="legend">
+          <span class="our-move">Ход бота</span>
+          <span class="intensity" title="Чем ярче клетка, тем вероятнее ход. Уголок отмечает максимум.">Прогноз</span>
+          <span class="actual" hidden>Факт</span>
+        </div>
+        <div class="choice">
+          <strong class="action"></strong>
+          <span class="elapsed" title="Время до решения / бюджет бота"></span>
+        </div>
+        <details class="assessment">
+          <summary>Вероятности и оценка хода</summary>
+          <table class="forecasts" aria-label="Вероятности следующего хода и фактический ход">
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+          <table class="risks">
+            <thead><tr><th>Ход</th><th>Риск на ход</th><th>Простор</th><th>Еда</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <p class="timing"></p>
+        </details>
+      </section>
       <ul class="roster" aria-label="Змейки на поле"></ul>
     </article>
   </template>

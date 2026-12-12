@@ -67,10 +67,16 @@ struct Played {
 
 /// Ход бота: с розыгрышем, если он включён (`rollout.enabled`), иначе обычный выбор по приоритету.
 pub fn decide_move(ctx: &Context, inputs: &Inputs) -> Decision {
+    decide_live(ctx, inputs).0
+}
+
+/// Возвращаем и уже рассчитанные линии. В отличие от `decide`, не запускаем
+/// дополнительный розыгрыш для объяснения хода, заменённого защитой.
+pub(crate) fn decide_live(ctx: &Context, inputs: &Inputs) -> (Decision, Vec<Outcome>) {
     if ctx.rollout_settings().enabled {
-        choose(ctx, inputs, false).0
+        choose(ctx, inputs, false)
     } else {
-        brain::decide(ctx, inputs.strategies)
+        (brain::decide(ctx, inputs.strategies), Vec::new())
     }
 }
 
@@ -973,7 +979,9 @@ mod tests {
         let predictor = Predictor::default();
         let team = Team::default();
         let ctx = Context::build(&gs, Instant::now(), &team, None, &settings);
-        let decision = decide_move(&ctx, &inputs(&strategies, &models, &predictor, &team));
+        let (decision, outcomes) =
+            decide_live(&ctx, &inputs(&strategies, &models, &predictor, &team));
+        assert!(outcomes.is_empty());
         assert_eq!(decision, brain::decide(&ctx, &strategies));
     }
 

@@ -28,7 +28,7 @@ pub enum Contest {
 }
 
 /// Опасность хода, от лучшего к худшему.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum Danger {
     Safe,
     /// Рядом с клеткой голова напарника: встретимся — он погибнет или погибнем оба.

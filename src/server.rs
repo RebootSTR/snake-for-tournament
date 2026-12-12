@@ -211,7 +211,7 @@ async fn start(
     *request.headers_mut() = headers;
     let Json(gs) = Json::<GameState>::from_request(request, &app).await?;
     if let Some(monitor) = &app.monitor {
-        monitor.publish(Phase::Start, &body);
+        monitor.publish(&body, || Phase::Start);
     }
     let game = app.game(memory_key(&gs));
     // Имена всех змеек и кого мы считаем напарниками: так проверяем, что список команды совпадает
@@ -251,9 +251,6 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
             });
         }
     };
-    if let Some(monitor) = &app.monitor {
-        monitor.publish(Phase::Move, &body);
-    }
     let game = app.game(memory_key(&gs));
     // Расчёт может быть тяжёлым (поиск вперёд), поэтому уводим его с потоков, обслуживающих сеть.
     let queued = Instant::now();
@@ -289,7 +286,7 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
             predictor: &predictor,
             team: &config.team,
         };
-        let decision = rollout::decide_move(&ctx, &inputs);
+        let (decision, rollouts) = rollout::decide_live(&ctx, &inputs);
         let decided = Instant::now();
         let cpu_us = cpu_start.and_then(|start| timing::cpu_us()?.checked_sub(start));
         let budget_ms = (ctx.deadline - received).as_millis() as u64;
@@ -305,6 +302,25 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
         );
         record(&config.settings.record.games_dir, &gs, &body);
         drop(predictor);
+        let direction = decision.dir;
+        let compute_us = (decided - compute).as_micros() as u64;
+        if let Some(monitor) = &app.monitor {
+            // Решение принято. Отдаём готовые прогнозы без копирования и без повторного
+            // запуска моделей, тактики или розыгрыша. Снимок нужен только зрителю.
+            monitor.publish(&body, || {
+                Phase::Move(monitor::Analysis {
+                    decision,
+                    moves: ctx.moves.each_ref().map(Into::into),
+                    forecasts,
+                    rollouts,
+                    predict_us,
+                    compute_us,
+                    elapsed_us: (decided - received).as_micros() as u64,
+                    budget_ms,
+                    revision: config.revision,
+                })
+            });
+        }
         let timing = app.timing.map(|log| timing::Pending {
             log,
             received,
@@ -320,24 +336,24 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
                 lock_us: (compute - started).as_micros() as u64,
                 predict_us,
                 decide_us: (decided - predicted).as_micros() as u64,
-                compute_us: (decided - compute).as_micros() as u64,
+                compute_us,
                 cpu_us,
                 elapsed_us: 0,
                 handler_resumed: false,
             }),
         });
-        (decision, timing)
+        (direction, timing)
     })
     .await;
 
     // `shout` не отправляем: его видят соперники, а имя стратегии выдало бы наш замысел.
     match result {
-        Ok((decision, mut pending)) => {
+        Ok((direction, mut pending)) => {
             if let Some(sample) = pending.as_mut().and_then(|p| p.sample.as_mut()) {
                 sample.handler_resumed = true;
             }
             Json(MoveResponse {
-                direction: decision.dir,
+                direction,
                 shout: None,
             })
         }
@@ -360,7 +376,7 @@ async fn end(State(app): State<AppState>, body: Bytes) -> StatusCode {
         }
     };
     if let Some(monitor) = &app.monitor {
-        monitor.publish(Phase::End, &body);
+        monitor.publish(&body, || Phase::End);
     }
     let game = app.finish_game(&memory_key(&gs));
     let config = &game.config;
@@ -431,8 +447,91 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
     use axum::http::Request;
+    use futures_util::StreamExt;
     use serde_json::{Value, json};
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn only_the_monitor_receives_the_decision_and_forecasts() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::load_file(directory.path().join("appearance.toml")).await;
+        let mut settings = Settings::default();
+        settings.monitor.password = "test-password".into();
+        settings.rollout.depth = 3;
+        let app = router(AppState::with_appearance(settings, store).unwrap());
+        let login = Request::post("/monitor/live")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"password":"test-password"}"#))
+            .unwrap();
+        let stream = app.clone().oneshot(login).await.unwrap();
+        assert_eq!(stream.status(), StatusCode::OK);
+        let mut events = stream.into_body().into_data_stream();
+        let _ready = events.next().await.unwrap().unwrap();
+
+        let snake = |id: &str, x: i32| {
+            let head = json!({"x": x, "y": 2});
+            json!({"id": id, "health": 90, "head": head, "body": [head, head, head], "length": 3})
+        };
+        let state = json!({
+            "game": {"id": "test", "timeout": 500}, "turn": 7,
+            "you": snake("our", 0),
+            "board": {"width": 11, "height": 11, "snakes": [snake("our", 0), snake("other", 8)]},
+            "extra": "неизвестное поле вебхука"
+        });
+        let body = format!("{}\n", serde_json::to_string_pretty(&state).unwrap());
+        let request = Request::post("/move").body(Body::from(body)).unwrap();
+        let reply = app.oneshot(request).await.unwrap();
+        let reply: Value =
+            serde_json::from_slice(&to_bytes(reply.into_body(), 4096).await.unwrap()).unwrap();
+
+        let chunk = tokio::time::timeout(Duration::from_secs(2), events.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let sse = std::str::from_utf8(&chunk).unwrap();
+        assert!(sse.starts_with("event: move\n"));
+        let data = sse
+            .lines()
+            .filter_map(|s| s.strip_prefix("data: "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut event: Value = serde_json::from_str(&data).unwrap();
+        let analysis = event.as_object_mut().unwrap().remove("analysis").unwrap();
+        assert_eq!(event, state);
+        assert_eq!(reply, json!({"move": analysis["decision"]["dir"]}));
+        assert!(analysis["decision"]["strategy"].is_string());
+        let lines = analysis["rollouts"].as_array().unwrap();
+        assert!(lines.len() > 1);
+        let chosen = lines
+            .iter()
+            .find(|line| {
+                line["strategy"] == analysis["decision"]["strategy"]
+                    && line["first"] == reply["move"]
+            })
+            .unwrap();
+        let (dx, dy) = Direction::ALL
+            .into_iter()
+            .find(|dir| dir.as_str() == reply["move"])
+            .unwrap()
+            .delta();
+        assert_eq!(chosen["paths"]["our"][0], json!([dx, 2 + dy]));
+        for id in ["our", "other"] {
+            assert_eq!(chosen["paths"][id].as_array().unwrap().len(), 3);
+        }
+        for (i, dir) in Direction::ALL.iter().enumerate() {
+            assert_eq!(analysis["moves"][i]["dir"], dir.as_str());
+        }
+        assert_eq!(analysis["moves"][2]["danger"], "Death");
+        assert_eq!(analysis["moves"][2]["space"], 0);
+        assert_eq!(analysis["forecasts"].as_object().unwrap().len(), 1);
+        let probs = analysis["forecasts"]["other"].as_array().unwrap();
+        assert_eq!(probs.len(), 4);
+        assert!((probs.iter().map(|p| p.as_f64().unwrap()).sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!(
+            analysis["compute_us"].as_u64().unwrap() >= analysis["predict_us"].as_u64().unwrap()
+        );
+    }
 
     fn update_appearance(password: &str, look: &Value) -> Request<Body> {
         Request::put("/monitor/appearance")

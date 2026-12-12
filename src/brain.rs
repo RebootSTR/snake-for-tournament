@@ -12,7 +12,7 @@ use crate::context::Context;
 use crate::geometry::Direction;
 use crate::strategy::Strategy;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Decision {
     pub dir: Direction,
     /// Имя стратегии, которая выбрала ход, или `"fallback"`.

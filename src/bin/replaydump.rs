@@ -63,7 +63,7 @@ fn main() {
                 predictor: &predictor,
                 team: &team,
             };
-            let (decision, outcomes) = if settings.rollout.enabled {
+            let (decision, outcomes) = if ctx.rollout_settings().enabled {
                 rollout::decide(&ctx, &inputs)
             } else {
                 (usual.clone(), Vec::new())

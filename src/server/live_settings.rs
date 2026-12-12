@@ -110,6 +110,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn phase_experiments_can_be_changed_independently() {
+        let baseline = Settings::default();
+        let patch = "[safety]\ntrio_depth = 3\n[squeeze]\nduel_pressure = 6.0\n[rollout_by_opponents.one]\ndepth = 7";
+        let cfg = apply_revision(&baseline, patch).unwrap();
+        assert_eq!(cfg.rollout_for(1).depth, 7);
+        assert_eq!(cfg.rollout_for(2), baseline.rollout);
+        assert_eq!(cfg.rollout_for(3), baseline.rollout);
+        assert_eq!(cfg.safety.trio_depth, 3);
+        assert_eq!(cfg.safety.duel_depth, 0);
+        assert_eq!(cfg.safety.four_depth, 0);
+        assert_eq!(cfg.squeeze.duel_pressure, 6.0);
+        for invalid in [
+            "[safety]\nduel_depth = 13",
+            "[safety]\ntrio_depth = 5",
+            "[safety]\nfour_depth = 4",
+            "[squeeze]\nduel_pressure = -1.0",
+            "[squeeze]\nduel_health = 101",
+        ] {
+            assert!(apply_revision(&baseline, invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn patch_inherits_startup_values_and_rejects_invalid_settings() {
         let mut baseline = Settings::default();
         baseline.team.names = vec!["partner".into()];

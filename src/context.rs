@@ -10,7 +10,7 @@ use crate::api::{Battlesnake, Coord, GameState};
 use crate::geometry::Direction;
 use crate::grid::{Grid, UNREACHABLE, count_reachable};
 use crate::predict::Forecasts;
-use crate::settings::Settings;
+use crate::settings::{RolloutSettings, Settings};
 use crate::tactics::{self, Tactics};
 use crate::team::Team;
 
@@ -114,6 +114,11 @@ pub struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    pub fn rollout_settings(&self) -> RolloutSettings {
+        self.settings
+            .rollout_for(self.state.board.snakes.len().saturating_sub(1))
+    }
+
     /// Контекст без напарников и прогноза, с настройками по умолчанию.
     pub fn new(state: &'a GameState, received: Instant) -> Self {
         Self::with_team(state, received, &Team::default())

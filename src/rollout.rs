@@ -21,11 +21,14 @@ use crate::context::{Context, Danger};
 use crate::geometry::Direction;
 use crate::grid;
 use crate::predict::{self, Model, Predictor};
-use crate::settings::{RolloutSettings, Settings};
+use crate::settings::Settings;
 use crate::sim;
 use crate::strategy::Strategy;
 use crate::tactics;
 use crate::team::Team;
+
+mod duel;
+mod group;
 
 /// Всё, что нужно розыгрышу помимо обстановки.
 pub struct Inputs<'a> {
@@ -64,8 +67,8 @@ struct Played {
 
 /// Ход бота: с розыгрышем, если он включён (`rollout.enabled`), иначе обычный выбор по приоритету.
 pub fn decide_move(ctx: &Context, inputs: &Inputs) -> Decision {
-    if ctx.settings.rollout.enabled {
-        decide(ctx, inputs).0
+    if ctx.rollout_settings().enabled {
+        choose(ctx, inputs, false).0
     } else {
         brain::decide(ctx, inputs.strategies)
     }
@@ -73,6 +76,10 @@ pub fn decide_move(ctx: &Context, inputs: &Inputs) -> Decision {
 
 /// Выбор стратегии розыгрышем. Возвращает решение и итоги розыгрышей в порядке проверки.
 pub fn decide(ctx: &Context, inputs: &Inputs) -> (Decision, Vec<Outcome>) {
+    choose(ctx, inputs, true)
+}
+
+fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec<Outcome>) {
     let usual = brain::decide(ctx, inputs.strategies);
     let any_legal = ctx.legal_moves().next().is_some();
 
@@ -169,7 +176,7 @@ pub fn decide(ctx: &Context, inputs: &Inputs) -> (Decision, Vec<Outcome>) {
         }
     }
 
-    let decision =
+    let mut decision =
         match choose_with_escape(ctx, inputs, &opponents, &mut outcomes, checked_pressure) {
             Some(b) => Decision {
                 dir: b.first,
@@ -178,6 +185,38 @@ pub fn decide(ctx: &Context, inputs: &Inputs) -> (Decision, Vec<Outcome>) {
             },
             None => usual,
         };
+    let safety = &ctx.settings.safety;
+    let guard = match ctx.state.board.snakes.len() {
+        2 if safety.duel_depth > 0 => duel::safer_move(ctx, decision.dir, safety.duel_depth),
+        3 if safety.trio_depth > 0 => group::safer_move(ctx, decision.dir, safety.trio_depth),
+        4 if safety.four_depth > 0 => group::safer_move(ctx, decision.dir, safety.four_depth),
+        _ => None,
+    };
+    if let Some(dir) = guard {
+        decision = Decision {
+            dir,
+            strategy: if ctx.is_duel() {
+                "duel_guard"
+            } else {
+                "group_guard"
+            },
+            priority: 0,
+        };
+        // Утилитам разбора нужна линия даже для хода, которого стратегии
+        // не предложили. В живой игре не тратим на это бюджет ответа.
+        if explain_guard
+            && let Some(played) = play_out(ctx, &Usual, dir, inputs, &opponents, Reply::Forecast)
+        {
+            outcomes.push(Outcome {
+                strategy: decision.strategy,
+                first: dir,
+                priority: decision.priority,
+                died_at: played.died_at,
+                score: played.score,
+                trace: played.trace,
+            });
+        }
+    }
     (decision, outcomes)
 }
 
@@ -266,7 +305,7 @@ fn choose_with_escape<'a>(
             let room = worst_exit_margin(ctx, m.dir);
             // Если обе линии оставляют нас в тесноте, небольшой прирост пространства
             // должен окупить потерю в оценке продолжения.
-            let gain = ctx.settings.rollout.territory_weight * (room as f64 - margin as f64);
+            let gain = ctx.rollout_settings().territory_weight * (room as f64 - margin as f64);
             (room > margin && (room >= 0 || candidate.score + gain >= planned_score))
                 .then_some((room, candidate))
         })
@@ -382,7 +421,7 @@ fn play_out(
     opponents: &Opponents,
     reply: Reply,
 ) -> Option<Played> {
-    let w = &ctx.settings.rollout;
+    let w = ctx.rollout_settings();
     let me = opponents.me;
     let mut gs = ctx.state.clone();
     // Сколько змеек заведомо ниже нас по месту: выбыли раньше нас или вместе с нами, но короче.
@@ -461,7 +500,7 @@ fn play_out(
     }
     Some(Played {
         died_at,
-        score: score(&gs, me, died_at, below, kills, w),
+        score: score(&gs, ctx, died_at, below, kills),
         trace,
     })
 }
@@ -533,26 +572,47 @@ fn our_move(
 /// Оценка позиции в конце розыгрыша (`SPEC.md`, 3.5). Гибель хуже любой живой позиции;
 /// из гибелей лучше та, где выше место, а при равном месте — более поздняя. Живая позиция —
 /// территория, длина против самой длинной соседки, здоровье и выбывшие враги.
-fn score(
-    gs: &GameState,
-    me: &str,
-    died_at: Option<u32>,
-    below: usize,
-    kills: usize,
-    w: &RolloutSettings,
-) -> f64 {
+fn score(gs: &GameState, ctx: &Context, died_at: Option<u32>, below: usize, kills: usize) -> f64 {
     if let Some(step) = died_at {
         return -1e9 + 1e6 * below as f64 + f64::from(step);
     }
+    let me = ctx.me.id.as_str();
+    let w = ctx.rollout_settings();
     let Some(i) = gs.board.snakes.iter().position(|s| s.id == me) else {
         return -1e9;
     };
     let mine = &gs.board.snakes[i];
-    let mut territory = grid::territory(&gs.board)[i] as f64;
+    let areas = grid::territory(&gs.board);
+    let mut territory = areas[i] as f64;
+    let mut length = mine.body.len();
+    let mut health = mine.health;
+    let mut pressure = 0.0;
+    let squeeze = &ctx.settings.squeeze;
+    if squeeze.duel_pressure > 0.0
+        && ctx.is_duel()
+        && gs.board.snakes.len() == 2
+        && ctx.me.health >= squeeze.duel_health
+        && ctx.me.length.saturating_sub(ctx.longest_opponent())
+            >= ctx.settings.eat.length_lead.max(1)
+    {
+        // При достаточном запасе еда сохраняет ценность, если соперник тоже вырос.
+        // Бонус за сжатие территории возможен только при собственном выходе.
+        let other = &gs.board.snakes[1 - i];
+        let lead = ctx.me.length - ctx.longest_opponent();
+        length = length.min(other.length + lead);
+        health = health.min(squeeze.duel_health);
+        let reserve = other.length as f64 * squeeze.min_territory_ratio;
+        if (areas[1 - i] as f64) < reserve
+            && territory >= mine.length as f64 * squeeze.min_territory_ratio
+            && tactics::has_exit(&gs.board, me)
+        {
+            pressure = squeeze.duel_pressure * (1.0 - areas[1 - i] as f64 / reserve);
+        }
+    }
     // Территория сверх запаса (`territory_cap` × наша длина) ничего не добавляет: розыгрыш
     // должен уводить от ловушек, а не менять цели стратегий. 0 — без ограничения.
     if w.territory_cap > 0.0 {
-        territory = territory.min(w.territory_cap * mine.body.len() as f64);
+        territory = territory.min(w.territory_cap * length as f64);
     }
     let longest_other = gs
         .board
@@ -563,16 +623,17 @@ fn score(
         .max()
         .unwrap_or(0);
     w.territory_weight * territory
-        + w.length_weight * (mine.body.len() as f64 - longest_other as f64)
-        + w.health_weight * f64::from(mine.health)
+        + w.length_weight * (length as f64 - longest_other as f64)
+        + w.health_weight * f64::from(health)
         + w.kill_weight * kills as f64
+        + pressure
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::predict::library;
-    use crate::settings::Settings;
+    use crate::settings::{RolloutSettings, Settings};
     use crate::strategy;
     use crate::testkit::{snake, state};
 
@@ -638,6 +699,16 @@ mod tests {
         );
         let chosen = outcomes.iter().find(|o| o.strategy == "survive").unwrap();
         assert_eq!(chosen.died_at, None, "{outcomes:?}");
+
+        settings.rollout_by_opponents.one = Some(crate::settings::RolloutOverrides {
+            enabled: Some(false),
+            ..Default::default()
+        });
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &settings);
+        assert_eq!(
+            decide_move(&ctx, &inputs(&strategies, &models, &predictor, &team)),
+            usual
+        );
     }
 
     #[test]
@@ -907,6 +978,68 @@ mod tests {
     }
 
     #[test]
+    fn duel_pressure_discounts_only_surplus_growth_with_a_healthy_lead() {
+        let mut settings = Settings::default();
+        settings.squeeze.duel_pressure = 6.0;
+        let mut gs = state(
+            11,
+            11,
+            snake("me", &[(3, 5), (3, 4), (3, 3), (3, 2), (3, 1)], 85),
+            vec![snake("op", &[(8, 5), (8, 4), (8, 3)], 85)],
+            &[],
+        );
+        let growth = |gs: &GameState, settings: &Settings| {
+            let ctx = Context::build(gs, Instant::now(), &Team::default(), None, settings);
+            let mut fed = gs.clone();
+            let me = &mut fed.board.snakes[0];
+            me.health = 100;
+            me.length += 1;
+            me.body.push(*me.body.last().unwrap());
+            score(&fed, &ctx, None, 0, 0) - score(gs, &ctx, None, 0, 0)
+        };
+        assert!(growth(&gs, Settings::defaults()) > 0.0);
+        assert_eq!(growth(&gs, &settings), 0.0);
+        gs.you.health = 30;
+        gs.board.snakes[0].health = 30;
+        assert!(growth(&gs, &settings) > 0.0);
+        gs.you.health = 85;
+        gs.board.snakes[0].health = 85;
+        gs.board
+            .snakes
+            .push(snake("third", &[(9, 9), (9, 8), (9, 7)], 85));
+        assert!(growth(&gs, &settings) > 0.0);
+        gs.board.snakes.pop();
+        gs.board.snakes[1] = snake("op", &[(8, 5), (8, 4), (8, 3), (8, 2)], 85);
+        assert!(growth(&gs, &settings) > 0.0);
+    }
+
+    #[test]
+    fn duel_pressure_rewards_confinement_only_with_our_own_exit() {
+        let mut settings = Settings::default();
+        settings.squeeze.duel_pressure = 6.0;
+        let bonus = |gs: &GameState| {
+            let mut no_bonus = settings.clone();
+            no_bonus.squeeze.duel_pressure = 0.0;
+            let evaluate = |cfg: &Settings| {
+                let ctx = Context::build(gs, Instant::now(), &Team::default(), None, cfg);
+                score(gs, &ctx, None, 0, 0)
+            };
+            evaluate(&settings) - evaluate(&no_bonus)
+        };
+        let mut gs = state(
+            7,
+            7,
+            snake("me", &[(1, 1), (2, 1), (2, 0), (3, 0), (4, 0)], 60),
+            vec![snake("op", &[(0, 0), (0, 1), (0, 2)], 60)],
+            &[],
+        );
+        assert!(bonus(&gs) > 0.0);
+        gs.board.snakes[0] = snake("me", &[(6, 6), (6, 5), (5, 5), (5, 6), (4, 6)], 60);
+        gs.you = gs.board.snakes[0].clone();
+        assert_eq!(bonus(&gs), 0.0);
+    }
+
+    #[test]
     fn territory_beyond_the_cap_adds_nothing() {
         // Одна змейка длины 3 на пустом поле 7x7: её территория — все клетки, кроме головы (48),
         // клетки тела тоже освобождаются со временем.
@@ -917,26 +1050,33 @@ mod tests {
             vec![],
             &[],
         );
-        let mut w = RolloutSettings {
-            territory_weight: 1.0,
-            length_weight: 0.0,
-            health_weight: 0.0,
-            ..RolloutSettings::default()
+        let mut settings = Settings {
+            rollout: RolloutSettings {
+                territory_weight: 1.0,
+                length_weight: 0.0,
+                health_weight: 0.0,
+                territory_cap: 0.0,
+                ..RolloutSettings::default()
+            },
+            ..Settings::default()
         };
-        w.territory_cap = 0.0;
-        assert_eq!(score(&gs, "me", None, 0, 0, &w), 48.0);
-        w.territory_cap = 2.0;
-        assert_eq!(score(&gs, "me", None, 0, 0, &w), 6.0, "не больше 2 × длина");
+        let evaluate = |settings: &Settings| {
+            let ctx = Context::build(&gs, Instant::now(), &Team::default(), None, settings);
+            score(&gs, &ctx, None, 0, 0)
+        };
+        assert_eq!(evaluate(&settings), 48.0);
+        settings.rollout.territory_cap = 2.0;
+        assert_eq!(evaluate(&settings), 6.0, "не больше 2 × длина");
     }
 
     #[test]
     fn death_is_worse_than_any_position_and_later_death_is_better() {
-        let w = RolloutSettings::default();
         let gs = state(7, 7, snake("me", &[(3, 3), (3, 2), (3, 1)], 1), vec![], &[]);
-        let alive = score(&gs, "me", None, 0, 0, &w);
-        let early = score(&gs, "me", Some(1), 0, 0, &w);
-        let late = score(&gs, "me", Some(4), 0, 0, &w);
-        let higher_place = score(&gs, "me", Some(1), 1, 0, &w);
+        let ctx = Context::new(&gs, Instant::now());
+        let alive = score(&gs, &ctx, None, 0, 0);
+        let early = score(&gs, &ctx, Some(1), 0, 0);
+        let late = score(&gs, &ctx, Some(4), 0, 0);
+        let higher_place = score(&gs, &ctx, Some(1), 1, 0);
         assert!(alive > late && late > early, "{alive} {late} {early}");
         assert!(higher_place > late, "место важнее времени гибели");
     }

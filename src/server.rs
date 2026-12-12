@@ -26,6 +26,7 @@ use crate::strategy::{self, Strategy};
 use crate::team::Team;
 
 mod live_settings;
+mod timing;
 
 struct Configuration {
     revision: u64,
@@ -78,6 +79,7 @@ pub struct AppState {
     live: Arc<Mutex<LiveState>>,
     models: Arc<Vec<Model>>,
     monitor: Option<Arc<Monitor>>,
+    timing: Option<Arc<timing::Log>>,
     appearance: Arc<AppearanceStore>,
 }
 
@@ -98,6 +100,7 @@ impl AppState {
             baseline,
             models: Arc::new(predict::library()),
             monitor,
+            timing: timing::Log::start(),
             appearance: Arc::new(appearance),
         })
     }
@@ -253,10 +256,14 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
     }
     let game = app.game(memory_key(&gs));
     // Расчёт может быть тяжёлым (поиск вперёд), поэтому уводим его с потоков, обслуживающих сеть.
+    let queued = Instant::now();
     let result = tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
         // Прогноз ходов других змеек (см. docs/prediction.md).
         let config = &game.config;
         let mut predictor = game.predictor.blocking_lock();
+        let compute = Instant::now();
+        let cpu_start = app.timing.as_ref().and_then(|_| timing::cpu_us());
         predictor.observe(
             &gs,
             &app.models,
@@ -265,7 +272,8 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
             &config.settings,
         );
         let forecasts = predictor.forecasts(&config.settings.predict);
-        let predict_us = received.elapsed().as_micros() as u64;
+        let predicted = Instant::now();
+        let predict_us = (predicted - compute).as_micros() as u64;
 
         let ctx = Context::build(
             &gs,
@@ -282,6 +290,9 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
             team: &config.team,
         };
         let decision = rollout::decide_move(&ctx, &inputs);
+        let decided = Instant::now();
+        let cpu_us = cpu_start.and_then(|start| timing::cpu_us()?.checked_sub(start));
+        let budget_ms = (ctx.deadline - received).as_millis() as u64;
         tracing::debug!(
             game = %gs.game.id,
             turn = gs.turn,
@@ -293,16 +304,43 @@ async fn make_move(State(app): State<AppState>, body: Bytes) -> Json<MoveRespons
             "move"
         );
         record(&config.settings.record.games_dir, &gs, &body);
-        decision
+        drop(predictor);
+        let timing = app.timing.map(|log| timing::Pending {
+            log,
+            received,
+            sample: Some(timing::Sample {
+                game: gs.game.id,
+                snake: gs.you.id,
+                turn: gs.turn,
+                opponents: gs.board.snakes.len().saturating_sub(1),
+                revision: config.revision,
+                timeout_ms: gs.game.timeout,
+                budget_ms,
+                queue_us: (started - queued).as_micros() as u64,
+                lock_us: (compute - started).as_micros() as u64,
+                predict_us,
+                decide_us: (decided - predicted).as_micros() as u64,
+                compute_us: (decided - compute).as_micros() as u64,
+                cpu_us,
+                elapsed_us: 0,
+                handler_resumed: false,
+            }),
+        });
+        (decision, timing)
     })
     .await;
 
     // `shout` не отправляем: его видят соперники, а имя стратегии выдало бы наш замысел.
     match result {
-        Ok(decision) => Json(MoveResponse {
-            direction: decision.dir,
-            shout: None,
-        }),
+        Ok((decision, mut pending)) => {
+            if let Some(sample) = pending.as_mut().and_then(|p| p.sample.as_mut()) {
+                sample.handler_resumed = true;
+            }
+            Json(MoveResponse {
+                direction: decision.dir,
+                shout: None,
+            })
+        }
         Err(err) => {
             tracing::error!(%err, "расчёт хода упал, отвечаю вверх");
             Json(MoveResponse {

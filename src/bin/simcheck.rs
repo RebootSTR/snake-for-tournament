@@ -10,73 +10,14 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
-use snake_battle::api::{Battlesnake, Board, Coord};
+use snake_battle::api::Coord;
 use snake_battle::geometry::Direction;
 use snake_battle::sim::{self, Cause};
 
-#[derive(Deserialize)]
-struct Details {
-    id: String,
-    board: String,
-    frames: Vec<Frame>,
-}
+#[path = "support/arena.rs"]
+mod arena;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Frame {
-    turn: u32,
-    food: Vec<Xy>,
-    snakes: Vec<FrameSnake>,
-}
-
-#[derive(Deserialize, Clone, Copy)]
-struct Xy {
-    #[serde(rename = "X")]
-    x: i32,
-    #[serde(rename = "Y")]
-    y: i32,
-}
-
-impl From<Xy> for Coord {
-    fn from(c: Xy) -> Self {
-        Coord::new(c.x, c.y)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct FrameSnake {
-    #[serde(rename = "ID")]
-    id: String,
-    name: String,
-    body: Vec<Xy>,
-    health: i32,
-    death: Option<Death>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Death {
-    cause: String,
-    turn: u32,
-    eliminated_by: String,
-}
-
-impl FrameSnake {
-    fn to_api(&self) -> Battlesnake {
-        let body: Vec<Coord> = self.body.iter().map(|&c| c.into()).collect();
-        Battlesnake {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            health: self.health,
-            head: body[0],
-            length: body.len(),
-            body,
-            squad: String::new(),
-        }
-    }
-}
+use arena::{Details, FrameSnake};
 
 fn main() {
     let files: Vec<String> = std::env::args().skip(1).collect();
@@ -114,13 +55,7 @@ fn main() {
             if alive.is_empty() {
                 continue;
             }
-            let mut board = Board {
-                width: w,
-                height: h,
-                food: now.food.iter().map(|&c| c.into()).collect(),
-                hazards: Vec::new(),
-                snakes: alive.iter().map(|s| s.to_api()).collect(),
-            };
+            let mut board = now.board(w, h);
             let record = |id: &str| next.snakes.iter().find(|s| s.id == id);
             let moves: Vec<Direction> = board
                 .snakes
@@ -128,11 +63,7 @@ fn main() {
                 .map(|s| {
                     let new_head = record(&s.id).and_then(|r| r.body.first().copied());
                     new_head
-                        .and_then(|nh| {
-                            Direction::ALL
-                                .into_iter()
-                                .find(|&d| s.head.step(d) == Coord::from(nh))
-                        })
+                        .and_then(|nh| arena::direction(s.head, nh.into()))
                         .unwrap_or_else(|| {
                             unknown_moves += 1;
                             sim::default_move(s)

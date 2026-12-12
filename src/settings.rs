@@ -34,6 +34,8 @@ pub struct Settings {
     pub forecast: ForecastSettings,
     pub predict: PredictSettings,
     pub rollout: RolloutSettings,
+    #[serde(skip_serializing_if = "RolloutByOpponents::is_empty")]
+    pub rollout_by_opponents: RolloutByOpponents,
     pub appearance: AppearanceSettings,
     pub record: RecordSettings,
     pub monitor: MonitorSettings,
@@ -146,6 +148,9 @@ impl Default for EscapeSettings {
 pub struct SqueezeSettings {
     pub max_distance: u32,
     pub min_territory_ratio: f64,
+    /// В дуэли при достаточной длине и здоровье предпочитать загон лишней еде.
+    pub duel_pressure: f64,
+    pub duel_health: i32,
     pub priority_group: u32,
     pub priority_duel: u32,
     pub priority_mate: u32,
@@ -156,6 +161,8 @@ impl Default for SqueezeSettings {
         Self {
             max_distance: 4,
             min_territory_ratio: 1.5,
+            duel_pressure: 0.0,
+            duel_health: 60,
             priority_group: 45,
             priority_duel: priority::HIGH,
             priority_mate: 80,
@@ -169,6 +176,10 @@ pub struct SafetySettings {
     pub two_turn: bool,
     /// На каком расстоянии от клетки хода перебираем ответы змеек не короче нас.
     pub max_distance: u32,
+    /// Предельная глубина проверки на принудительную гибель в дуэли. Ноль выключает её.
+    pub duel_depth: u32,
+    pub trio_depth: u32,
+    pub four_depth: u32,
 }
 
 impl Default for SafetySettings {
@@ -176,6 +187,9 @@ impl Default for SafetySettings {
         Self {
             two_turn: true,
             max_distance: 3,
+            duel_depth: 0,
+            trio_depth: 0,
+            four_depth: 0,
         }
     }
 }
@@ -272,7 +286,7 @@ pub struct RecordSettings {
 }
 
 /// Розыгрыш стратегий на несколько ходов вперёд (`SPEC.md`, разделы 3.4 и 3.5).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RolloutSettings {
     /// Выбирать стратегию розыгрышем. Выключено — обычный выбор по приоритету.
@@ -307,12 +321,68 @@ impl Default for RolloutSettings {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct RolloutByOpponents {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one: Option<RolloutOverrides>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub two: Option<RolloutOverrides>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub three: Option<RolloutOverrides>,
+}
+
+impl RolloutByOpponents {
+    fn is_empty(&self) -> bool {
+        self.one.is_none() && self.two.is_none() && self.three.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RolloutOverrides {
+    pub enabled: Option<bool>,
+    pub depth: Option<u32>,
+    pub territory_weight: Option<f64>,
+    pub territory_cap: Option<f64>,
+    pub length_weight: Option<f64>,
+    pub health_weight: Option<f64>,
+    pub kill_weight: Option<f64>,
+}
+
+impl RolloutOverrides {
+    fn apply(&self, base: RolloutSettings) -> RolloutSettings {
+        RolloutSettings {
+            enabled: self.enabled.unwrap_or(base.enabled),
+            depth: self.depth.unwrap_or(base.depth),
+            territory_weight: self.territory_weight.unwrap_or(base.territory_weight),
+            territory_cap: self.territory_cap.unwrap_or(base.territory_cap),
+            length_weight: self.length_weight.unwrap_or(base.length_weight),
+            health_weight: self.health_weight.unwrap_or(base.health_weight),
+            kill_weight: self.kill_weight.unwrap_or(base.kill_weight),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct MonitorSettings {
     /// Пароль к прямой трансляции. Пустая строка отключает панель.
     pub password: String,
 }
 
 impl Settings {
+    /// Настройки текущего хода по количеству других живых змеек, включая напарников.
+    pub fn rollout_for(&self, opponents: usize) -> RolloutSettings {
+        let overrides = match opponents {
+            1 => &self.rollout_by_opponents.one,
+            2 => &self.rollout_by_opponents.two,
+            3 => &self.rollout_by_opponents.three,
+            _ => return self.rollout,
+        };
+        overrides
+            .as_ref()
+            .map_or(self.rollout, |values| values.apply(self.rollout))
+    }
+
     /// Значения по умолчанию, общие для всего процесса (для тестов и `Context::new`).
     pub fn defaults() -> &'static Settings {
         static DEFAULTS: LazyLock<Settings> = LazyLock::new(Settings::default);
@@ -335,6 +405,36 @@ impl Settings {
             }
         };
         let p = &self.predict;
+        range(
+            "safety.duel_depth",
+            f64::from(self.safety.duel_depth),
+            0.0,
+            12.0,
+        )?;
+        range(
+            "safety.trio_depth",
+            f64::from(self.safety.trio_depth),
+            0.0,
+            4.0,
+        )?;
+        range(
+            "safety.four_depth",
+            f64::from(self.safety.four_depth),
+            0.0,
+            3.0,
+        )?;
+        range(
+            "squeeze.duel_pressure",
+            self.squeeze.duel_pressure,
+            0.0,
+            1000.0,
+        )?;
+        range(
+            "squeeze.duel_health",
+            f64::from(self.squeeze.duel_health),
+            1.0,
+            100.0,
+        )?;
         range("predict.epsilon", p.epsilon, 0.001, 0.75)?;
         range("predict.forget", p.forget, 0.0, 1.0)?;
         range("predict.min_prob", p.min_prob, 1e-9, 0.5)?;
@@ -359,13 +459,23 @@ impl Settings {
             1.0,
             95.0,
         )?;
-        let r = &self.rollout;
-        range("rollout.depth", r.depth as f64, 1.0, 20.0)?;
-        range("rollout.territory_weight", r.territory_weight, 0.0, 1000.0)?;
-        range("rollout.territory_cap", r.territory_cap, 0.0, 50.0)?;
-        range("rollout.length_weight", r.length_weight, 0.0, 1000.0)?;
-        range("rollout.health_weight", r.health_weight, 0.0, 1000.0)?;
-        range("rollout.kill_weight", r.kill_weight, 0.0, 1000.0)?;
+        for (section, r) in [
+            ("rollout", self.rollout),
+            ("rollout_by_opponents.one", self.rollout_for(1)),
+            ("rollout_by_opponents.two", self.rollout_for(2)),
+            ("rollout_by_opponents.three", self.rollout_for(3)),
+        ] {
+            for (field, value, min, max) in [
+                ("depth", f64::from(r.depth), 1.0, 20.0),
+                ("territory_weight", r.territory_weight, 0.0, 1000.0),
+                ("territory_cap", r.territory_cap, 0.0, 50.0),
+                ("length_weight", r.length_weight, 0.0, 1000.0),
+                ("health_weight", r.health_weight, 0.0, 1000.0),
+                ("kill_weight", r.kill_weight, 0.0, 1000.0),
+            ] {
+                range(&format!("{section}.{field}"), value, min, max)?;
+            }
+        }
         range(
             "hunt.min_territory_ratio",
             self.hunt.min_territory_ratio,
@@ -605,6 +715,24 @@ mod tests {
         let file =
             "[strategies]\nenabled = ['eat', 'hunt', 'survive']\n[eat]\npriority_hungry = 60";
         assert!(from_sources(Some(file), &no_env).is_ok());
+    }
+
+    #[test]
+    fn rollout_overrides_inherit_current_base_and_round_trip() {
+        let text = "[rollout]\ndepth = 6\n[rollout_by_opponents.one]\nenabled = false\n\
+                    [rollout_by_opponents.three]\nterritory_cap = 1.5";
+        let env =
+            |key: &str| (key == "SNAKE_SET").then(|| "rollout_by_opponents.two.depth=9".to_owned());
+        let settings = from_sources(Some(text), &env).unwrap();
+        assert!(!settings.rollout_for(1).enabled);
+        assert_eq!(settings.rollout_for(1).depth, 6);
+        assert_eq!(settings.rollout_for(2).depth, 9);
+        assert_eq!(settings.rollout_for(3).territory_cap, 1.5);
+        assert_eq!(settings.rollout_for(4), settings.rollout);
+        let serialized = toml::to_string(&settings).unwrap();
+        assert_eq!(from_sources(Some(&serialized), &no_env).unwrap(), settings);
+        let err = from_sources(Some("[rollout_by_opponents.two]\ndepth = 0"), &no_env).unwrap_err();
+        assert!(err.contains("rollout_by_opponents.two.depth"));
     }
 
     #[test]

@@ -197,7 +197,7 @@ impl Track {
 }
 
 /// Прогноз по одной игре.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Predictor {
     turn: Option<u32>,
     /// В игре была змейка из нашей команды: играем команда на команду.

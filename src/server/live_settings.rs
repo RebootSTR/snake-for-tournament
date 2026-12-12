@@ -133,6 +133,82 @@ mod tests {
     }
 
     #[test]
+    fn growth_and_defense_can_be_tuned_without_restarting() {
+        let base = Settings::default();
+        let patch = "[eat]
+trio_growth_penalty = 7.5
+trio_lead_start = 3
+trio_lead_limit = 9
+trio_health_start = 35
+trio_health_full = 75
+[control]
+duel_defense_range = 6
+duel_defense_ratio = 1.25";
+        let cfg = apply_revision(&base, patch).unwrap();
+        assert_eq!(cfg.eat.trio_growth_penalty, 7.5);
+        assert_eq!((cfg.eat.trio_lead_start, cfg.eat.trio_lead_limit), (3, 9));
+        assert_eq!(
+            (cfg.eat.trio_health_start, cfg.eat.trio_health_full),
+            (35, 75)
+        );
+        assert_eq!(cfg.control.duel_defense_range, 6);
+        assert_eq!(cfg.control.duel_defense_ratio, 1.25);
+        assert_eq!(apply_revision(&base, "").unwrap(), base);
+        for invalid in [
+            "eat.trio_growth_penalty=-1",
+            "eat.trio_lead_limit=2",
+            "eat.trio_health_start=80",
+            "eat.trio_health_full=101",
+            "control.duel_defense_ratio=-1",
+            "eat.trio_growth_penalty=nan",
+        ] {
+            assert!(apply_revision(&base, invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn access_settings_can_be_changed_independently() {
+        let base = Settings::default();
+        let exit = apply_revision(
+            &base,
+            "[control]
+duel_exit_weight=40
+duel_exit_horizon=7
+duel_exit_radius=2",
+        )
+        .unwrap();
+        assert_eq!(exit.control.duel_exit_weight, 40.0);
+        assert_eq!(exit.control.duel_exit_horizon, 7);
+        assert_eq!(exit.control.duel_exit_radius, 2);
+        assert_eq!(exit.control.trio_supply_weight, 0.0);
+        let supply = apply_revision(
+            &base,
+            "[control]
+trio_supply_weight=32
+trio_supply_health=27
+trio_supply_lag=4",
+        )
+        .unwrap();
+        assert_eq!(supply.control.trio_supply_weight, 32.0);
+        assert_eq!(supply.control.trio_supply_health, 27);
+        assert_eq!(supply.control.trio_supply_lag, 4);
+        assert_eq!(supply.control.duel_exit_weight, 0.0);
+        for invalid in [
+            "duel_exit_weight=-1",
+            "duel_exit_horizon=0",
+            "duel_exit_radius=6",
+            "trio_supply_weight=nan",
+            "trio_supply_health=101",
+            "trio_supply_lag=0",
+        ] {
+            assert!(
+                apply_revision(&base, &format!("control.{invalid}")).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn patch_inherits_startup_values_and_rejects_invalid_settings() {
         let mut baseline = Settings::default();
         baseline.team.names = vec!["partner".into()];

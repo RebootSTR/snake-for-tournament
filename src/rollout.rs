@@ -27,6 +27,7 @@ use crate::strategy::Strategy;
 use crate::tactics;
 use crate::team::Team;
 
+mod access;
 mod control;
 mod duel;
 mod group;
@@ -148,22 +149,54 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
         });
     }
 
+    // В тесноте все стратегии могут предлагать один и тот же обход вдоль стены.
+    // Дадим шанс и другим безопасным выходам до проверки ответного прижима.
+    let defend = defending(ctx);
+    let access = access::bonuses(ctx);
+    let original_count = outcomes.len();
+    if (defend || access.is_some()) && outcomes.len() == order.len() {
+        for m in ctx.good_moves() {
+            if outcomes.iter().any(|o| o.first == m.dir) {
+                continue;
+            }
+            let Some(played) = play_out(ctx, &Usual, m.dir, inputs, &opponents, Reply::Forecast)
+            else {
+                break;
+            };
+            order.push((0, order.len(), &Usual));
+            outcomes.push(Outcome {
+                strategy: Usual.name(),
+                priority: 0,
+                first: m.dir,
+                died_at: played.died_at,
+                score: played.score,
+                trace: played.trace,
+            });
+        }
+    }
+
     // Дополнительный прогноз нужен и тогда, когда бонус может сменить лучший ход.
-    let control = control::bonuses(ctx, &outcomes);
+    let control = match (control::bonuses(ctx, &outcomes), access) {
+        (Some(a), Some(b)) => Some(std::array::from_fn(|i| a[i] + b[i])),
+        (a, b) => a.or(b),
+    };
     let mut checked_pressure = false;
     if best_outcome(&outcomes).is_some_and(|best| {
-        outcomes.iter().any(|o| o.first != best.first)
-            && (control.is_some_and(|bonus| {
-                outcomes.iter().any(|o| {
-                    bonus[o.first as usize] > bonus[best.first as usize]
-                        && o.died_at.is_none()
-                        && o.score + bonus[o.first as usize]
-                            >= best.score + bonus[best.first as usize]
-                })
-            }) || matches!(best.strategy, "hunt" | "squeeze")
-                || ctx.opponents.iter().any(|o| {
-                    o.length < ctx.me.length && o.head.is_adjacent(ctx.move_info(best.first).target)
-                }))
+        defend
+            || access.is_some()
+            || outcomes.iter().any(|o| o.first != best.first)
+                && (control.is_some_and(|bonus| {
+                    outcomes.iter().any(|o| {
+                        bonus[o.first as usize] > bonus[best.first as usize]
+                            && o.died_at.is_none()
+                            && o.score + bonus[o.first as usize]
+                                >= best.score + bonus[best.first as usize]
+                    })
+                }) || matches!(best.strategy, "hunt" | "squeeze")
+                    || ctx.opponents.iter().any(|o| {
+                        o.length < ctx.me.length
+                            && o.head.is_adjacent(ctx.move_info(best.first).target)
+                    }))
     }) {
         // Сравниваем стратегии по тем же условиям. Если времени не хватило на все,
         // оставляем полностью рассчитанное сравнение по прогнозу.
@@ -197,6 +230,10 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
                 }
             }
         }
+    }
+
+    if (defend || access.is_some()) && !checked_pressure {
+        outcomes.truncate(original_count);
     }
 
     let mut decision =
@@ -254,6 +291,45 @@ fn best_outcome<'a>(outcomes: impl IntoIterator<Item = &'a Outcome>) -> Option<&
     })
 }
 
+fn defending(ctx: &Context) -> bool {
+    let range = ctx.settings.control.duel_defense_range;
+    range > 0
+        && ctx.is_duel()
+        && ctx
+            .opponents
+            .iter()
+            .any(|o| o.length >= ctx.me.length && o.head.manhattan(ctx.me.head) <= range)
+        && (ctx.tactics.territory(ctx.me) as f64)
+            < ctx.me.length as f64 * ctx.settings.control.duel_defense_ratio
+}
+
+/// Поправка к оценке первого шага. Вынужденная еда и выход из кармана важнее.
+fn growth_penalty(ctx: &Context, dir: Direction) -> f64 {
+    let eat = &ctx.settings.eat;
+    if eat.trio_growth_penalty == 0.0
+        || ctx.state.board.snakes.len() != 3
+        || !ctx.move_info(dir).eats
+        || ctx.me.health <= eat.health_margin.saturating_add(1)
+    {
+        return 0.0;
+    }
+    let longest = ctx
+        .state
+        .board
+        .snakes
+        .iter()
+        .filter(|s| s.id != ctx.me.id)
+        .map(|s| s.length)
+        .max()
+        .unwrap_or_default();
+    let lead = ctx.me.length.saturating_sub(longest);
+    let length_weight = lead.saturating_sub(eat.trio_lead_start) as f64
+        / (eat.trio_lead_limit - eat.trio_lead_start) as f64;
+    let health_weight = f64::from(ctx.me.health - eat.trio_health_start)
+        / f64::from(eat.trio_health_full - eat.trio_health_start);
+    eat.trio_growth_penalty * length_weight.min(1.0) * health_weight.clamp(0.0, 1.0)
+}
+
 /// Если предложенные стратегии ведут в гибель или победитель заходит из простора в карман,
 /// проверяем также направления, которых среди предложений не было.
 fn choose_with_escape<'a>(
@@ -276,7 +352,9 @@ fn choose_with_escape<'a>(
     } else {
         0
     };
-    if !all_die && margin >= 0 {
+    let penalty = growth_penalty(ctx, planned_dir);
+    let bypass = !all_die && margin >= 0 && penalty > 0.0;
+    if !all_die && margin >= 0 && !bypass {
         return best_outcome(&*outcomes);
     }
 
@@ -307,6 +385,38 @@ fn choose_with_escape<'a>(
         });
     }
 
+    if bypass {
+        // Не вынуждаем идти в карман или рисковать встречей голов ради отказа от еды.
+        let alternative = best_outcome(
+            ctx.good_moves()
+                .filter(|m| !m.eats)
+                .take_while(|_| !ctx.time_left().is_zero())
+                .filter(|m| worst_exit_margin(ctx, m.dir) >= 0)
+                .filter_map(|m| {
+                    best_outcome(
+                        outcomes
+                            .iter()
+                            .filter(|o| o.first == m.dir && o.died_at.is_none()),
+                    )
+                }),
+        );
+        // При равенстве сохраняем прежний ход. Даже при полном весе еда
+        // может окупиться территорией или выбыванием соперника.
+        if let Some(other) = alternative {
+            let chosen = if other.score > planned_score - penalty {
+                other.first
+            } else {
+                planned_dir
+            };
+            // В мониторинге показываем те же баллы, по которым выбран ход.
+            for o in outcomes.iter_mut() {
+                if o.died_at.is_none() && ctx.move_info(o.first).eats {
+                    o.score -= penalty;
+                }
+            }
+            return best_outcome(outcomes.iter().filter(|o| o.first == chosen));
+        }
+    }
     let fallback = if all_die {
         best_outcome(&*outcomes)
     } else {
@@ -447,6 +557,10 @@ fn play_out(
     let w = ctx.rollout_settings();
     let me = opponents.me;
     let mut gs = ctx.state.clone();
+    let mut range = ctx.settings.safety.max_distance;
+    if matches!(reply, Reply::Pressure) && defending(ctx) {
+        range = range.max(ctx.settings.control.duel_defense_range);
+    }
     // Сколько змеек заведомо ниже нас по месту: выбыли раньше нас или вместе с нами, но короче.
     let mut below = 0;
     let mut enemies_left = ctx.opponents.len();
@@ -481,7 +595,7 @@ fn play_out(
             })
             .collect();
         if matches!(reply, Reply::Pressure) {
-            apply_pressure(&gs.board, &mut moves, opponents);
+            apply_pressure(&gs.board, &mut moves, opponents, range);
         }
         if Instant::now() >= ctx.deadline {
             return None;
@@ -530,7 +644,7 @@ fn play_out(
 
 /// Ближайший враг выбирает из легальных ответов тот, который оставляет нам меньше места.
 /// Разыгрываем этот ответ с теми же ходами остальных змеек, что и при обычном прогнозе.
-fn apply_pressure(board: &Board, moves: &mut [Direction], opponents: &Opponents) {
+fn apply_pressure(board: &Board, moves: &mut [Direction], opponents: &Opponents, range: u32) {
     let Some(me) = board.snakes.iter().position(|s| s.id == opponents.me) else {
         return;
     };
@@ -546,7 +660,7 @@ fn apply_pressure(board: &Board, moves: &mut [Direction], opponents: &Opponents)
         .filter(|&(i, s)| i != me && (!enemies_remain || !opponents.team.contains(&s.name)))
         .min_by_key(|(_, s)| s.head.manhattan(target));
     let Some((i, rival)) = rival else { return };
-    if rival.head.manhattan(target) > opponents.settings.safety.max_distance {
+    if rival.head.manhattan(target) > range {
         return;
     }
 
@@ -673,6 +787,209 @@ mod tests {
             predictor,
             team,
         }
+    }
+
+    #[test]
+    fn defense_checks_a_longer_rival_even_if_all_strategies_agree() {
+        // d462be2c, ход 246. Уход к еде вправо оставляет нам открытый коридор.
+        let gs = state(
+            11,
+            11,
+            snake(
+                "me",
+                &[
+                    (0, 2),
+                    (1, 2),
+                    (2, 2),
+                    (2, 3),
+                    (3, 3),
+                    (3, 2),
+                    (3, 1),
+                    (4, 1),
+                    (4, 0),
+                    (5, 0),
+                    (5, 1),
+                    (6, 1),
+                    (6, 2),
+                    (6, 3),
+                    (6, 4),
+                    (6, 5),
+                    (5, 5),
+                    (5, 5),
+                ],
+                100,
+            ),
+            vec![snake(
+                "op",
+                &[
+                    (3, 5),
+                    (3, 6),
+                    (4, 6),
+                    (4, 7),
+                    (5, 7),
+                    (5, 6),
+                    (6, 6),
+                    (6, 7),
+                    (6, 8),
+                    (6, 9),
+                    (5, 9),
+                    (5, 8),
+                    (4, 8),
+                    (3, 8),
+                    (3, 7),
+                    (2, 7),
+                    (1, 7),
+                    (1, 6),
+                    (1, 5),
+                    (1, 4),
+                    (2, 4),
+                ],
+                79,
+            )],
+            &[(7, 10), (7, 0)],
+        );
+        let mut settings = Settings::default();
+        let team = Team::default();
+        assert!(!defending(&Context::build(
+            &gs,
+            Instant::now(),
+            &team,
+            None,
+            &settings
+        )));
+        settings.control.duel_defense_range = 6;
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &settings);
+        assert!(defending(&ctx));
+        let models = library();
+        let opponents = Opponents {
+            models: &models,
+            chosen: &[],
+            me: &gs.you.id,
+            team: &team,
+            team_game: false,
+            settings: &settings,
+        };
+        let mut moves = [Direction::Up, Direction::Right];
+        apply_pressure(
+            &gs.board,
+            &mut moves,
+            &opponents,
+            settings.control.duel_defense_range,
+        );
+        assert_eq!(moves[1], Direction::Down);
+    }
+
+    #[test]
+    fn growth_penalty_scales_with_both_lead_and_health() {
+        let mut settings = Settings::default();
+        settings.eat.trio_growth_penalty = 8.0;
+        let team = Team::default();
+        let penalty = |lead: usize, health, rivals| {
+            let gs = state(
+                11,
+                11,
+                snake("me", &[(3, 5); 10], health),
+                vec![
+                    snake("a", &vec![(8, 8); 10 - lead], 90),
+                    snake("b", &[(1, 1); 3], 90),
+                    snake("c", &[(8, 1); 3], 90),
+                ]
+                .into_iter()
+                .take(rivals)
+                .collect(),
+                &[(4, 5)],
+            );
+            let ctx = Context::build(&gs, Instant::now(), &team, None, &settings);
+            assert_eq!(growth_penalty(&ctx, Direction::Up), 0.0);
+            growth_penalty(&ctx, Direction::Right)
+        };
+        assert_eq!(penalty(2, 100, 2), 0.0);
+        assert_eq!(penalty(4, 60, 2), 2.0);
+        assert_eq!(penalty(6, 40, 2), 0.0);
+        assert_eq!(penalty(7, 100, 2), 8.0);
+        assert_eq!(penalty(7, 100, 1), 0.0);
+        assert_eq!(penalty(7, 100, 3), 0.0);
+    }
+
+    #[test]
+    fn trio_weighs_surplus_food_but_keeps_emergency_food() {
+        // 32bb2d21, ход 213. Слева еда, снизу открытый выход.
+        let mut gs = state(
+            11,
+            11,
+            snake(
+                "me",
+                &[
+                    (5, 10),
+                    (6, 10),
+                    (7, 10),
+                    (7, 9),
+                    (8, 9),
+                    (8, 8),
+                    (8, 7),
+                    (8, 6),
+                    (9, 6),
+                    (10, 6),
+                    (10, 5),
+                    (10, 4),
+                    (10, 3),
+                    (9, 3),
+                    (9, 4),
+                    (9, 5),
+                    (8, 5),
+                    (8, 4),
+                    (7, 4),
+                    (7, 5),
+                ],
+                97,
+            ),
+            vec![
+                snake(
+                    "a",
+                    &[(3, 2), (4, 2), (5, 2), (5, 1), (6, 1), (6, 0), (7, 0)],
+                    96,
+                ),
+                snake(
+                    "b",
+                    &[
+                        (8, 3),
+                        (7, 3),
+                        (6, 3),
+                        (6, 4),
+                        (6, 5),
+                        (6, 6),
+                        (5, 6),
+                        (5, 5),
+                        (5, 4),
+                        (5, 3),
+                        (4, 3),
+                        (3, 3),
+                    ],
+                    88,
+                ),
+            ],
+            &[(1, 1), (10, 1), (10, 0), (4, 10), (5, 0), (8, 0), (3, 8)],
+        );
+        let mut settings = Settings::default();
+        settings.rollout.enabled = true;
+        let team = Team::default();
+        let strategies = strategy::select(Some("eat,hunt,squeeze,escape,survive")).unwrap();
+        let models = library();
+        let predictor = Predictor::default();
+        let play = |gs: &GameState, settings: &Settings| {
+            let ctx = Context::build(gs, Instant::now(), &team, None, settings);
+            decide(&ctx, &inputs(&strategies, &models, &predictor, &team))
+                .0
+                .dir
+        };
+        assert_eq!(play(&gs, &settings), Direction::Left);
+        settings.eat.trio_growth_penalty = 0.1;
+        assert_eq!(play(&gs, &settings), Direction::Left);
+        settings.eat.trio_growth_penalty = 8.0;
+        assert_eq!(play(&gs, &settings), Direction::Down);
+        gs.you.health = 1;
+        gs.board.snakes[0].health = 1;
+        assert_eq!(play(&gs, &settings), Direction::Left);
     }
 
     #[test]
@@ -841,7 +1158,12 @@ mod tests {
             sim::Cause::HeadCollision
         );
 
-        apply_pressure(&gs.board, &mut moves, &opponents);
+        apply_pressure(
+            &gs.board,
+            &mut moves,
+            &opponents,
+            settings.safety.max_distance,
+        );
         let mut dodge = gs.board.clone();
         assert!(sim::step(&mut dodge, &moves).is_empty());
 
@@ -851,7 +1173,7 @@ mod tests {
             .push(snake("enemy", &[(6, 6), (6, 5), (6, 4)], 90));
         let forecast = [Direction::Right, Direction::Down, Direction::Left];
         let mut moves = forecast;
-        apply_pressure(&board, &mut moves, &opponents);
+        apply_pressure(&board, &mut moves, &opponents, settings.safety.max_distance);
         assert_eq!(
             moves, forecast,
             "враги ещё на поле, мир с напарником действует"

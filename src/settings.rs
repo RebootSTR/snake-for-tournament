@@ -94,6 +94,11 @@ pub struct EatSettings {
     pub length_lead: usize,
     /// Перевес, при котором перестаём награждать лишний рост в дуэли.
     pub duel_lead_limit: usize,
+    pub trio_growth_penalty: f64,
+    pub trio_lead_start: usize,
+    pub trio_lead_limit: usize,
+    pub trio_health_start: i32,
+    pub trio_health_full: i32,
     /// Длина, при которой в тесноте перестаём награждать лишний рост в дуэли.
     pub duel_size_limit: usize,
     /// Приоритет при голоде.
@@ -110,6 +115,11 @@ impl Default for EatSettings {
             health_margin: 10,
             length_lead: 2,
             duel_lead_limit: 0,
+            trio_growth_penalty: 0.0,
+            trio_lead_start: 2,
+            trio_lead_limit: 6,
+            trio_health_start: 40,
+            trio_health_full: 80,
             duel_size_limit: 0,
             priority_hungry: priority::URGENT,
             priority_grow: priority::NORMAL,
@@ -178,12 +188,38 @@ impl Default for SqueezeSettings {
 }
 
 /// Отдельные поправки к розыгрышу по числу живых и перевесу в длине.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ControlSettings {
+    pub duel_exit_weight: f64,
+    pub duel_exit_horizon: u16,
+    pub duel_exit_radius: i32,
+    pub trio_supply_weight: f64,
+    pub trio_supply_health: i32,
+    pub trio_supply_lag: u16,
+    pub duel_defense_range: u32,
+    pub duel_defense_ratio: f64,
     pub duel_press: f64,
     pub duel_recover: f64,
     pub trio_setup: f64,
+}
+
+impl Default for ControlSettings {
+    fn default() -> Self {
+        Self {
+            duel_exit_weight: 0.0,
+            duel_exit_horizon: 8,
+            duel_exit_radius: 1,
+            trio_supply_weight: 0.0,
+            trio_supply_health: 35,
+            trio_supply_lag: 6,
+            duel_defense_range: 0,
+            duel_defense_ratio: 1.0,
+            duel_press: 0.0,
+            duel_recover: 0.0,
+            trio_setup: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -493,12 +529,42 @@ impl Settings {
             }
         }
         for (name, value) in [
+            ("eat.trio_growth_penalty", self.eat.trio_growth_penalty),
+            ("control.duel_exit_weight", self.control.duel_exit_weight),
+            (
+                "control.trio_supply_weight",
+                self.control.trio_supply_weight,
+            ),
             ("control.duel_press", self.control.duel_press),
             ("control.duel_recover", self.control.duel_recover),
             ("control.trio_setup", self.control.trio_setup),
         ] {
             range(name, value, 0.0, 1000.0)?;
         }
+        range(
+            "control.duel_exit_horizon",
+            self.control.duel_exit_horizon.into(),
+            1.0,
+            100.0,
+        )?;
+        range(
+            "control.duel_exit_radius",
+            self.control.duel_exit_radius.into(),
+            1.0,
+            5.0,
+        )?;
+        range(
+            "control.trio_supply_health",
+            self.control.trio_supply_health.into(),
+            1.0,
+            100.0,
+        )?;
+        range(
+            "control.trio_supply_lag",
+            self.control.trio_supply_lag.into(),
+            1.0,
+            100.0,
+        )?;
         range(
             "hunt.min_territory_ratio",
             self.hunt.min_territory_ratio,
@@ -513,6 +579,21 @@ impl Settings {
         )?;
         if self.time.game_memory_minutes == 0 {
             return Err("time.game_memory_minutes: нужна хотя бы 1 минута".into());
+        }
+        range(
+            "control.duel_defense_ratio",
+            self.control.duel_defense_ratio,
+            0.0,
+            50.0,
+        )?;
+        if self.eat.trio_lead_start >= self.eat.trio_lead_limit {
+            return Err("eat.trio_lead_limit должен быть выше trio_lead_start".into());
+        }
+        if !(0 <= self.eat.trio_health_start
+            && self.eat.trio_health_start < self.eat.trio_health_full
+            && self.eat.trio_health_full <= 100)
+        {
+            return Err("нужно 0 ≤ eat.trio_health_start < eat.trio_health_full ≤ 100".into());
         }
         if self.eat.health_margin < 0 {
             return Err("eat.health_margin: не может быть меньше 0".into());
@@ -709,9 +790,22 @@ mod tests {
     }
 
     #[test]
-    fn control_modes_are_opt_in_and_independent() {
+    fn repo_baseline_combines_setup_and_lead_and_allows_overrides() {
         let baseline = from_sources(Some(REPO_FILE), &no_env).unwrap();
-        assert_eq!(baseline.control, ControlSettings::default());
+        assert_eq!(
+            baseline.control,
+            ControlSettings {
+                trio_setup: 4.0,
+                ..Default::default()
+            }
+        );
+        assert_eq!(baseline.eat.duel_lead_limit, 6);
+        let old = from_sources(Some(REPO_FILE), &|key| {
+            (key == "SNAKE_SET").then(|| "control.trio_setup=0;eat.duel_lead_limit=0".to_owned())
+        })
+        .unwrap();
+        assert_eq!(old.control.trio_setup, 0.0);
+        assert_eq!(old.eat.duel_lead_limit, 0);
         for key in ["duel_press", "duel_recover", "trio_setup"] {
             let text = format!("[control]\n{key} = -1");
             let err = from_sources(Some(&text), &no_env).unwrap_err();

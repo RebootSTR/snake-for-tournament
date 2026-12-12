@@ -252,10 +252,17 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
         4 if safety.four_depth > 0 => group::safer_move(ctx, decision.dir, safety.four_depth),
         _ => None,
     };
-    if let Some(dir) = guard {
+    let win = if ctx.is_duel() && safety.duel_win_depth > 0 {
+        duel::winning_move(ctx, guard.unwrap_or(decision.dir))
+    } else {
+        None
+    };
+    if let Some(dir) = win.or(guard) {
         decision = Decision {
             dir,
-            strategy: if ctx.is_duel() {
+            strategy: if win.is_some() {
+                "duel_win"
+            } else if ctx.is_duel() {
                 "duel_guard"
             } else {
                 "group_guard"

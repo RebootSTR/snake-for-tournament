@@ -230,6 +230,9 @@ pub struct SafetySettings {
     pub max_distance: u32,
     /// Предельная глубина проверки на принудительную гибель в дуэли. Ноль выключает её.
     pub duel_depth: u32,
+    pub duel_fallback_depth: u32,
+    pub duel_win_depth: u32,
+    pub duel_win_budget_ms: u32,
     pub trio_depth: u32,
     pub four_depth: u32,
 }
@@ -240,6 +243,9 @@ impl Default for SafetySettings {
             two_turn: true,
             max_distance: 3,
             duel_depth: 0,
+            duel_fallback_depth: 0,
+            duel_win_depth: 0,
+            duel_win_budget_ms: 10,
             trio_depth: 0,
             four_depth: 0,
         }
@@ -463,6 +469,25 @@ impl Settings {
             0.0,
             12.0,
         )?;
+        range(
+            "safety.duel_win_depth",
+            f64::from(self.safety.duel_win_depth),
+            0.0,
+            12.0,
+        )?;
+        range(
+            "safety.duel_win_budget_ms",
+            f64::from(self.safety.duel_win_budget_ms),
+            1.0,
+            500.0,
+        )?;
+        if self.safety.duel_fallback_depth != 0
+            && self.safety.duel_fallback_depth >= self.safety.duel_depth
+        {
+            return Err(
+                "safety.duel_fallback_depth должен быть нулём или меньше duel_depth".into(),
+            );
+        }
         range(
             "safety.trio_depth",
             f64::from(self.safety.trio_depth),

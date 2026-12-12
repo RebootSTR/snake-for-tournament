@@ -133,6 +133,37 @@ mod tests {
     }
 
     #[test]
+    fn winning_search_is_independent_of_survival_search() {
+        let base = Settings::default();
+        assert_eq!(base.safety.duel_win_depth, 0);
+        let enabled =
+            apply_revision(&base, "[safety]\nduel_win_depth=9\nduel_win_budget_ms=12").unwrap();
+        assert_eq!(enabled.safety.duel_win_depth, 9);
+        assert_eq!(enabled.safety.duel_win_budget_ms, 12);
+        assert_eq!(enabled.safety.duel_depth, 0);
+        for invalid in [
+            "duel_win_depth=13",
+            "duel_win_budget_ms=0",
+            "duel_win_budget_ms=501",
+        ] {
+            assert!(apply_revision(&base, &format!("[safety]\n{invalid}")).is_err());
+        }
+    }
+
+    #[test]
+    fn shorter_duel_search_requires_an_enabled_longer_search() {
+        let base = Settings::default();
+        let enabled =
+            apply_revision(&base, "[safety]\nduel_depth=12\nduel_fallback_depth=5").unwrap();
+        assert_eq!(enabled.safety.duel_fallback_depth, 5);
+        assert_eq!(enabled.safety.trio_depth, base.safety.trio_depth);
+        for depth in [0, 4, 5] {
+            let patch = format!("[safety]\nduel_depth={depth}\nduel_fallback_depth=5");
+            assert!(apply_revision(&base, &patch).is_err());
+        }
+    }
+
+    #[test]
     fn growth_and_defense_can_be_tuned_without_restarting() {
         let base = Settings::default();
         let patch = "[eat]

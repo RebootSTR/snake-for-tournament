@@ -1,8 +1,8 @@
-//! Защита в дуэли. Меняем выбранное направление, только если соперник
-//! может принудительно нас убить и найдено безопасное продолжение.
+//! Тактическая проверка дуэли. Сначала ищем путь выживания, затем независимо
+//! проверяем, можно ли завершить игру победой против любого ответа.
 
 use std::cmp::Reverse;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::api::{Board, Coord};
 use crate::context::Context;
@@ -33,7 +33,75 @@ pub(super) fn safer_move(ctx: &Context, planned: Direction, depth: u32) -> Optio
             return (!ctx.time_left().is_zero()).then_some(dir);
         }
     }
+    // Если на полной глубине спасения нет, сравниваем доступные сроки.
+    // Безопасный путь на N ходов безопасен и на меньшей глубине, поэтому
+    // двоичным поиском находим максимальную достижимую глубину.
+    let mut low = ctx.settings.safety.duel_fallback_depth;
+    if low == 0 || ctx.legal_moves().take(2).count() < 2 {
+        return None;
+    }
+    let mut high = depth;
+    let mut best = None;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let mut candidate = None;
+        for dir in
+            std::iter::once(planned).chain(alternatives.into_iter().filter(|&d| d != planned))
+        {
+            if search.safe_after(board, dir, mid)? {
+                candidate = Some(dir);
+                break;
+            }
+        }
+        if let Some(dir) = candidate {
+            best = Some(dir);
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    best.filter(|&dir| dir != planned && !ctx.time_left().is_zero())
+}
+
+/// Проверяем меньшие глубины первыми, чтобы не откладывать победу ещё на ход.
+/// При равенстве, нехватке времени или отсутствии доказательства сохраняем план.
+pub(super) fn winning_move(ctx: &Context, planned: Direction) -> Option<Direction> {
+    let board = &ctx.state.board;
+    let cfg = &ctx.settings.safety;
+    if cfg.duel_win_depth == 0
+        || board.snakes.len() != 2
+        || ctx.time_left().is_zero()
+        || ctx.legal_moves().take(2).count() < 2
+    {
+        return None;
+    }
+    let budget = Duration::from_millis(u64::from(cfg.duel_win_budget_ms));
+    let search = Search {
+        me: board
+            .snakes
+            .iter()
+            .position(|snake| snake.id == ctx.me.id)?,
+        deadline: ctx.deadline.min(Instant::now() + budget),
+    };
+    for depth in 1..=cfg.duel_win_depth {
+        if search.rival_can_escape(board, depth)? {
+            continue;
+        }
+        for dir in
+            std::iter::once(planned).chain(Direction::ALL.into_iter().filter(|&d| d != planned))
+        {
+            if search.after(board, dir, depth, Goal::Win)? {
+                return (dir != planned && Instant::now() < search.deadline).then_some(dir);
+            }
+        }
+    }
     None
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Goal {
+    Survive,
+    Win,
 }
 
 struct Search {
@@ -42,9 +110,31 @@ struct Search {
 }
 
 impl Search {
+    fn safe_after(&self, board: &Board, dir: Direction, depth: u32) -> Option<bool> {
+        self.after(board, dir, depth, Goal::Survive)
+    }
+
+    // У соперника есть независимый от наших ходов путь. Этого достаточно,
+    // чтобы исключить форсированную победу на данной глубине.
+    fn rival_can_escape(&self, board: &Board, depth: u32) -> Option<bool> {
+        let rival = Search {
+            me: 1 - self.me,
+            deadline: self.deadline,
+        };
+        let snake = &board.snakes[rival.me];
+        if snake.health > depth as i32 {
+            for cell in snake.head.neighbors() {
+                if rival.open_route(board, cell, depth, 1, 0)? {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
+    }
+
     /// Сначала фиксируем наше направление. После каждого ответа соперника
     /// выбираем продолжение заново. None прерывает весь поиск по дедлайну.
-    fn safe_after(&self, board: &Board, dir: Direction, depth: u32) -> Option<bool> {
+    fn after(&self, board: &Board, dir: Direction, depth: u32, goal: Goal) -> Option<bool> {
         if Instant::now() >= self.deadline {
             return None;
         }
@@ -54,7 +144,8 @@ impl Search {
         if !inside(board, target) || us.body[..us.body.len().saturating_sub(1)].contains(&target) {
             return Some(false);
         }
-        if us.body.len() >= 2
+        if goal == Goal::Survive
+            && us.body.len() >= 2
             && us.health > depth as i32
             && self.open_route(board, target, depth, 1, 0)?
         {
@@ -67,10 +158,19 @@ impl Search {
             if sim::step(&mut next, &moves).iter().any(|e| e.id == us.id) {
                 return Some(false);
             }
-            if depth > 1 && next.snakes.len() == 2 {
+            if next.snakes.len() == 2 {
+                if depth == 1 {
+                    if goal == Goal::Win {
+                        return Some(false);
+                    }
+                    continue;
+                }
+                if goal == Goal::Win && self.rival_can_escape(&next, depth - 1)? {
+                    return Some(false);
+                }
                 let mut found = false;
                 for candidate in Direction::ALL {
-                    if self.safe_after(&next, candidate, depth - 1)? {
+                    if self.after(&next, candidate, depth - 1, goal)? {
                         found = true;
                         break;
                     }
@@ -130,6 +230,78 @@ mod tests {
     use super::*;
     use crate::testkit::{snake, state};
     use Direction::*;
+
+    #[test]
+    fn finish_the_pin_instead_of_giving_knotwind_an_exit() {
+        // 83bd64a6, ход 262. Вниз можно выжить, но только влево можно выиграть за 9.
+        #[rustfmt::skip]
+        let gs = state(11,11,snake("me",&[
+            (3,1),(3,2),(3,3),(4,3),(4,2),(5,2),(5,3),(5,4),(4,4),
+            (4,5),(4,6),(5,6),(5,5),(6,5),(6,6),(6,7),(5,7),(5,8),
+            (6,8),(7,8),(7,7),(8,7),(8,6),(7,6),(7,5)
+        ],88),vec![snake("Knotwind",&[
+            (1,3),(1,4),(2,4),(2,5),(2,6),(2,7),(2,8),(1,8),(1,7),
+            (0,7),(0,8),(0,9),(1,9),(2,9),(2,10),(3,10),(4,10),(4,9),
+            (4,8),(4,7),(3,7)
+        ],94)],&[(10,2),(4,0),(1,1)]);
+        let team = crate::team::Team::default();
+        let mut cfg = crate::settings::Settings::default();
+        cfg.safety.duel_win_budget_ms = 500;
+        for (depth, expected) in [(0, None), (8, None), (9, Some(Left))] {
+            cfg.safety.duel_win_depth = depth;
+            let mut ctx = Context::build(&gs, Instant::now(), &team, None, &cfg);
+            assert_eq!(winning_move(&ctx, Down), expected);
+            assert_eq!(winning_move(&ctx, Left), None);
+            ctx.deadline = Instant::now();
+            assert_eq!(winning_move(&ctx, Down), None);
+        }
+    }
+
+    #[test]
+    fn contested_meal_must_not_be_a_draw() {
+        let mut gs = state(
+            5,
+            5,
+            snake("me", &[(3, 4), (3, 3), (3, 2)], 5),
+            vec![snake("other", &[(4, 3), (4, 2), (4, 1)], 1)],
+            &[(4, 4)],
+        );
+        let mut cfg = crate::settings::Settings::default();
+        cfg.safety.duel_win_depth = 1;
+        let team = crate::team::Team::default();
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &cfg);
+        assert_eq!(winning_move(&ctx, Left), None);
+        gs.you.body.push(Coord::new(3, 1));
+        gs.you.length += 1;
+        gs.board.snakes[0] = gs.you.clone();
+        gs.board.snakes.swap(0, 1);
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &cfg);
+        assert_eq!(winning_move(&ctx, Left), Some(Right));
+    }
+
+    #[test]
+    fn best_shorter_line_preserves_tempo_against_vesper() {
+        // 9e7005f0, ход 124. На 12 ходов пути нет, вверх есть 11, вниз только 7.
+        #[rustfmt::skip]
+        let gs = state(11,11,snake("me",&[
+            (7,1),(6,1),(6,0),(5,0),(4,0),(3,0),(2,0),(2,1),
+            (2,2),(3,2),(3,1),(4,1),(4,2),(4,3)
+        ],90),vec![snake("vesper",&[
+            (5,3),(5,4),(5,5),(5,6),(4,6),(3,6),(3,5),(2,5),
+            (2,4),(1,4),(0,4),(0,5),(0,6),(0,7),(0,8)
+        ],84)],&[(9,0),(4,9),(0,1)]);
+        let mut cfg = crate::settings::Settings::default();
+        cfg.safety.duel_depth = 12;
+        let team = crate::team::Team::default();
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &cfg);
+        assert_eq!(safer_move(&ctx, Down, 12), None);
+        cfg.safety.duel_fallback_depth = 5;
+        let mut ctx = Context::build(&gs, Instant::now(), &team, None, &cfg);
+        assert_eq!(safer_move(&ctx, Down, 12), Some(Up));
+        assert_eq!(safer_move(&ctx, Up, 12), None);
+        ctx.deadline = Instant::now();
+        assert_eq!(safer_move(&ctx, Down, 12), None);
+    }
 
     #[test]
     fn longer_attacker_must_leave_a_way_out() {

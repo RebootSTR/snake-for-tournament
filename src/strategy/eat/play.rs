@@ -47,15 +47,14 @@ fn is_ours(ctx: &Context, food: Coord) -> bool {
         return false;
     }
     ctx.opponents.iter().enumerate().all(|(i, opp)| {
-        let mut theirs = ctx.opp_distance(i, food);
-        if theirs != UNREACHABLE
-            && ctx
-                .heading_toward(opp, food)
-                .is_some_and(|p| p < ctx.settings.eat.rival_heading_min)
-        {
-            theirs = theirs.saturating_add(2);
-        }
-        theirs > mine || (theirs == mine && opp.length < ctx.me.length)
+        let theirs = ctx.opp_distance(i, food);
+        let win = |d| d > mine || (d == mine && opp.length < ctx.me.length);
+        // Проверяем прогноз только там, где два шага меняют исход гонки.
+        win(theirs)
+            || (win(theirs.saturating_add(2))
+                && ctx
+                    .heading_toward(opp, food)
+                    .is_some_and(|p| p < ctx.settings.eat.rival_heading_min))
     })
 }
 
@@ -92,6 +91,66 @@ mod tests {
         );
         let ctx = Context::new(&gs, Instant::now());
         assert_eq!(play(&ctx), None);
+    }
+
+    #[test]
+    fn detour_along_a_shortest_path_does_not_concede_food() {
+        // Angelina, 0c713c7a, ход 62. Шаг вправо ведёт в обход тела к еде слева.
+        let gs = state(
+            11,
+            11,
+            snake(
+                "me",
+                &[(7, 9), (6, 9), (5, 9), (4, 9), (4, 10), (5, 10), (6, 10)],
+                83,
+            ),
+            vec![snake(
+                "op",
+                &[
+                    (6, 8),
+                    (5, 8),
+                    (4, 8),
+                    (4, 7),
+                    (5, 7),
+                    (6, 7),
+                    (6, 6),
+                    (5, 6),
+                ],
+                91,
+            )],
+            &[(1, 8)],
+        );
+        let probs = [("op".to_string(), [0.01, 0.01, 0.02, 0.96])].into();
+        let team = crate::team::Team::default();
+        let food = Coord::new(1, 8);
+        let mut cfg = Settings::default();
+        let legacy = Context::build(&gs, Instant::now(), &team, Some(&probs), &cfg);
+        assert!(is_ours(&legacy, food));
+        cfg.forecast.duel_food_routes = true;
+        let ctx = Context::build(&gs, Instant::now(), &team, Some(&probs), &cfg);
+        assert_eq!((ctx.my_distance(food), ctx.opp_distance(0, food)), (9, 9));
+        assert_eq!(ctx.heading_toward(ctx.opponents[0], food), Some(0.96));
+        assert!(!is_ours(&ctx, food));
+    }
+
+    #[test]
+    fn sums_first_steps_once_even_when_paths_merge() {
+        let gs = state(
+            7,
+            7,
+            snake("me", &[(0, 1), (0, 0)], 80),
+            vec![snake("op", &[(2, 2), (2, 1)], 80)],
+            &[(5, 5)],
+        );
+        let probs = [("op".to_string(), [0.25, 0.0, 0.25, 0.5])].into();
+        let team = crate::team::Team::default();
+        let mut cfg = Settings::default();
+        cfg.forecast.duel_food_routes = true;
+        let ctx = Context::build(&gs, Instant::now(), &team, Some(&probs), &cfg);
+        assert_eq!(
+            ctx.heading_toward(ctx.opponents[0], Coord::new(5, 5)),
+            Some(0.75)
+        );
     }
 
     #[test]

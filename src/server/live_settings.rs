@@ -143,6 +143,16 @@ mod tests {
         assert_eq!(existing.config.settings, base);
         for invalid in [
             "control.duel_fixed_cap=1",
+            "control.duel_all_moves=1",
+            "control.duel_reply_depth=3",
+            "control.duel_reply_budget_ms=0",
+            "control.duel_reply_budget_ms=101",
+            "forecast.duel_food_routes=1",
+            "predict.duel_model_depth=-1",
+            "predict.duel_model_depth=21",
+            "predict.duel_equal=[1.0,2.0]",
+            "predict.duel_longer=[nan,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]",
+            "predict.duel_shorter=[101.0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]",
             "control.duel_check_head_win=1",
             "control.duel_reserve_weight=-1",
             "control.duel_reserve_weight=nan",
@@ -251,6 +261,49 @@ mod tests {
         expected.control.duel_wall_cut_weight = 32.0;
         assert_eq!(app.current().settings, expected);
         assert_eq!(reserve.config.settings.control.duel_wall_cut_weight, 0.0);
+        let existing_wall = app.game("wall".to_owned());
+        let profile = include_str!("../../scripts/duel-predict.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        let new_game = app.game("predict".to_owned());
+        assert_eq!(existing_wall.config.settings.predict.duel_model_depth, 0);
+        assert_eq!(new_game.config.settings.predict.duel_model_depth, 10);
+        assert_eq!(new_game.config.settings.control.duel_wall_cut_weight, 0.0);
+        assert_eq!(
+            send("PUT", "predict.duel_model_depth=1")
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(app.current().settings.predict.duel_model_depth, 1);
+        assert_eq!(new_game.config.settings.predict.duel_model_depth, 10);
+        let profile = include_str!("../../scripts/duel-branches.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        let branch = app.current();
+        assert!(branch.settings.control.duel_all_moves);
+        assert_eq!(branch.settings.control.duel_reply_depth, 2);
+        assert_eq!(branch.settings.control.duel_reply_budget_ms, 20);
+        assert_eq!(
+            send("PUT", "forecast.duel_food_routes=true")
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert!(app.current().settings.forecast.duel_food_routes);
+        assert!(!branch.settings.forecast.duel_food_routes);
+        let profile = include_str!("../../scripts/duel-search.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        let full = app.current();
+        assert_eq!(full.settings.safety.duel_win_depth, 12);
+        assert!(full.settings.forecast.duel_food_routes);
+        assert_eq!(full.settings.predict.duel_model_depth, 10);
+        assert_eq!(full.settings.control.duel_reply_depth, 2);
+        let weights = "predict.duel_equal=[1.0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]";
+        assert_eq!(send("PUT", weights).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(app.current().settings.predict.duel_equal[0], 1.0);
+        assert_ne!(full.settings.predict.duel_equal[0], 1.0);
+
         assert_eq!(
             app.game("intercept".to_owned()).config.settings,
             attack.config.settings

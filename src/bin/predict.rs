@@ -3,6 +3,7 @@
 //!   OUT=games scripts/team.sh 50
 //!   cargo run --release --bin predict -- --team A1,A2 games/*.jsonl
 //!
+//! `--duel-features` выгружает JSONL с признаками ходов соперника для train_duel.py.
 //! `--team` — имена змеек одной команды. Тогда утилита считает игру командной, как сервер
 //! со списком команды: напарник каждой змейки известен.
 //!
@@ -36,9 +37,13 @@ fn main() {
         team = Team::new(args[i + 1].split(','));
         args.drain(i..=i + 1);
     }
+    let export = args.first().is_some_and(|a| a == "--duel-features");
+    if export {
+        args.remove(0);
+    }
     let files = args;
     if files.is_empty() {
-        eprintln!("использование: predict [--team A1,A2] <игра.jsonl>...");
+        eprintln!("использование: predict [--team A1,A2] [--duel-features] <игра.jsonl>...");
         std::process::exit(2);
     }
     // Настройки — как у бота: settings.toml и переменные окружения (SNAKE_SET и другие).
@@ -46,6 +51,10 @@ fn main() {
         eprintln!("ошибка: {e}");
         std::process::exit(2);
     });
+    if export {
+        export_duels(&files, &settings).expect("не удалось выгрузить признаки дуэлей");
+        return;
+    }
     let mut plain = settings.clone();
     plain.forecast.heads = false;
     plain.forecast.food = false;
@@ -159,4 +168,31 @@ fn changes_move(
         brain::decide(&ctx, strategies).dir
     };
     decide(plain) != decide(with)
+}
+
+/// Вход — JSONL details_to_states.py. Реальные ответы берём отдельно из записи Arena.
+fn export_duels(files: &[String], settings: &Settings) -> std::io::Result<()> {
+    for file in files {
+        for line in std::fs::read_to_string(file)?.lines() {
+            let mut state: GameState = serde_json::from_str(line)?;
+            if state.board.snakes.len() != 2 {
+                continue;
+            }
+            let Some(other) = state.board.snakes.iter().find(|s| s.id != state.you.id) else {
+                continue;
+            };
+            let relative = other.length.cmp(&state.you.length);
+            state.you = other.clone();
+            let ctx = Context::build(&state, Instant::now(), &Team::default(), None, settings);
+            let x = ctx
+                .moves
+                .each_ref()
+                .map(|m| predict::duel::features(&ctx, m));
+            println!(
+                "{}",
+                serde_json::json!([state.game.id, state.turn, state.you.id, relative as i8, x])
+            );
+        }
+    }
+    Ok(())
 }

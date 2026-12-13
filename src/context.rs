@@ -241,13 +241,54 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Вероятность, что змейка следующим ходом приблизится к клетке `c` (по прямому расстоянию).
+    /// Вероятность, что змейка следующим ходом приблизится к клетке `c`.
     /// `None`, если прогноз по еде выключен или по змейке нет прогноза.
     pub fn heading_toward(&self, snake: &Battlesnake, c: Coord) -> Option<f64> {
         if !self.settings.forecast.food {
             return None;
         }
         let probs = self.forecasts?.get(&snake.id)?;
+        if self.settings.forecast.duel_food_routes
+            && self.is_duel()
+            && self.opponents[0].id == snake.id
+        {
+            // От цели спускаемся по уже готовым слоям BFS. Каждый первый шаг
+            // считаем один раз, даже если дальше маршрут разветвляется.
+            let distances = &self.opp_dist[0];
+            let end = self.grid.index(c)?;
+            if matches!(distances[end], 0 | UNREACHABLE) {
+                return None;
+            }
+            let mut seen = vec![false; distances.len()];
+            let mut stack = vec![end];
+            seen[end] = true;
+            while let Some(i) = stack.pop() {
+                if distances[i] == 1 {
+                    continue;
+                }
+                for n in self.grid.coord(i).neighbors() {
+                    if let Some(j) = self.grid.index(n)
+                        && !seen[j]
+                        && distances[j] == distances[i] - 1
+                    {
+                        seen[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+            return Some(
+                Direction::ALL
+                    .into_iter()
+                    .zip(probs)
+                    .filter(|(d, _)| {
+                        self.grid
+                            .index(snake.head.step(*d))
+                            .is_some_and(|i| seen[i] && distances[i] == 1)
+                    })
+                    .map(|(_, p)| p)
+                    .sum(),
+            );
+        }
         let now = snake.head.manhattan(c);
         Some(
             Direction::ALL

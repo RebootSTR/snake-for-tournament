@@ -207,6 +207,9 @@ pub struct ControlSettings {
     pub duel_intercept_range: u32,
     pub duel_intercept_rows: i32,
     pub duel_recover: f64,
+    pub duel_all_moves: bool,
+    pub duel_reply_depth: u32,
+    pub duel_reply_budget_ms: u32,
     pub duel_check_head_win: bool,
     pub duel_reserve_weight: f64,
     pub duel_reserve_fraction: f64,
@@ -238,6 +241,9 @@ impl Default for ControlSettings {
             duel_intercept_range: 6,
             duel_intercept_rows: 2,
             duel_recover: 0.0,
+            duel_all_moves: false,
+            duel_reply_depth: 0,
+            duel_reply_budget_ms: 20,
             duel_check_head_win: false,
             duel_reserve_weight: 0.0,
             duel_reserve_fraction: 0.8,
@@ -301,6 +307,8 @@ impl Default for SurviveSettings {
 pub struct ForecastSettings {
     /// Гонка за едой учитывает прогноз.
     pub food: bool,
+    /// Вероятность первого шага по кратчайшим маршрутам в дуэли.
+    pub duel_food_routes: bool,
     /// Опасность столкновения голов учитывает прогноз.
     pub heads: bool,
     /// Для `heads`: змейка с меньшей вероятностью пойти в клетку не считается угрозой.
@@ -311,6 +319,7 @@ impl Default for ForecastSettings {
     fn default() -> Self {
         Self {
             food: true,
+            duel_food_routes: false,
             heads: false,
             head_risk_ignore: 0.02,
         }
@@ -331,6 +340,11 @@ pub struct PredictSettings {
     /// Пределы погрешности прогноза для решений.
     pub min_eps: f64,
     pub max_eps: f64,
+    /// Первые шаги розыгрыша с моделью для дуэлей. Ноль оставляет прогноз по истории.
+    pub duel_model_depth: u32,
+    pub duel_shorter: crate::predict::duel::Features,
+    pub duel_equal: crate::predict::duel::Features,
+    pub duel_longer: crate::predict::duel::Features,
 }
 
 impl Default for PredictSettings {
@@ -342,6 +356,10 @@ impl Default for PredictSettings {
             calibration_forget: 0.98,
             min_eps: 0.005,
             max_eps: 0.5,
+            duel_model_depth: 0,
+            duel_shorter: Default::default(),
+            duel_equal: Default::default(),
+            duel_longer: Default::default(),
         }
     }
 }
@@ -549,6 +567,25 @@ impl Settings {
         range("predict.min_eps", p.min_eps, 0.0, 0.75)?;
         range("predict.max_eps", p.max_eps, p.min_eps, 0.75)?;
         range(
+            "predict.duel_model_depth",
+            p.duel_model_depth.into(),
+            0.0,
+            20.0,
+        )?;
+        for (name, weights) in [
+            ("predict.duel_shorter", &p.duel_shorter),
+            ("predict.duel_equal", &p.duel_equal),
+            ("predict.duel_longer", &p.duel_longer),
+        ] {
+            if weights.iter().any(|w| !w.is_finite() || w.abs() > 100.0)
+                || (p.duel_model_depth > 0 && weights.iter().all(|&w| w == 0.0))
+            {
+                return Err(format!(
+                    "{name} требует конечных весов от −100 до 100 и ненулевой модели при включении"
+                ));
+            }
+        }
+        range(
             "forecast.head_risk_ignore",
             self.forecast.head_risk_ignore,
             0.0,
@@ -639,6 +676,18 @@ impl Settings {
         range(
             "control.duel_food_horizon",
             self.control.duel_food_horizon.into(),
+            1.0,
+            100.0,
+        )?;
+        range(
+            "control.duel_reply_depth",
+            self.control.duel_reply_depth.into(),
+            0.0,
+            2.0,
+        )?;
+        range(
+            "control.duel_reply_budget_ms",
+            self.control.duel_reply_budget_ms.into(),
             1.0,
             100.0,
         )?;

@@ -95,10 +95,17 @@ fn main() {
                 .iter()
                 .filter(|s| s.id != me)
                 .map(|s| {
-                    let model = models[predictor.rollout_model(&s.id, &models)].name;
-                    let probs = predictor
-                        .forecast(&s.id, &settings.predict)
-                        .map(|f| f.probs.map(|p| (p * 100.0).round() / 100.0));
+                    let forecast = predictor.forecast(&s.id, &settings.predict);
+                    let model = if forecast.as_ref().is_some_and(|f| f.duel_model) {
+                        match s.length.cmp(&gs.you.length) {
+                            std::cmp::Ordering::Less => "duel_shorter",
+                            std::cmp::Ordering::Equal => "duel_equal",
+                            std::cmp::Ordering::Greater => "duel_longer",
+                        }
+                    } else {
+                        models[predictor.rollout_model(&s.id, &models)].name
+                    };
+                    let probs = forecast.map(|f| f.probs.map(|p| (p * 100.0).round() / 100.0));
                     (s.id.as_str(), json!({ "m": model, "p": probs }))
                 })
                 .collect();

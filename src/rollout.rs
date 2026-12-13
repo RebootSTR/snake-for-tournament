@@ -7,6 +7,8 @@
 //! в конце оцениваем (`score`) и выбираем стратегию с лучшей оценкой. При равенстве побеждает
 //! та, что лучше по своей сути, то есть раньше по обычному приоритету. Делаем только первый ход:
 //! на следующем ходу всё повторится с новыми данными.
+//! В дуэли доступны отдельная модель соперника, добавление всех безопасных первых
+//! ходов и перебор первых ответов. Незаконченный уровень не влияет на решение.
 //! Если эта оценка выбирает атаку, сравниваем и розыгрыши против соперника, который теснит нас.
 //!
 //! Время: если бюджет хода (`Context::deadline`) кончился, решаем по уже разыгранным стратегиям.
@@ -33,6 +35,7 @@ mod duel;
 mod group;
 mod growth;
 mod position;
+mod replies;
 
 /// Всё, что нужно розыгрышу помимо обстановки.
 pub struct Inputs<'a> {
@@ -171,7 +174,12 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
     } else {
         None
     };
-    let all_exits = defend || access.is_some() || reserve.is_some();
+    let expand = ctx.is_duel()
+        && ctx.settings.control.duel_all_moves
+        && ctx
+            .good_moves()
+            .any(|m| !outcomes.iter().any(|o| o.first == m.dir));
+    let all_exits = expand || defend || access.is_some() || reserve.is_some();
     let original_count = outcomes.len();
     if (all_exits || intercept.is_some()) && outcomes.len() == order.len() {
         for m in ctx.good_moves() {
@@ -210,9 +218,14 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
     .flatten()
     .reduce(|a, b| std::array::from_fn(|i| a[i] + b[i]));
     let check_extra = all_exits || outcomes.len() > original_count;
+    let branch = ctx.is_duel()
+        && ctx.settings.control.duel_reply_depth > 0
+        && outcomes.len() == order.len()
+        && outcomes.iter().any(|o| o.first != outcomes[0].first);
     let mut checked_pressure = false;
     if best_outcome(&outcomes).is_some_and(|best| {
         check_extra
+            || branch
             || outcomes.iter().any(|o| o.first != best.first)
                 && (control.is_some_and(|bonus| {
                     outcomes.iter().any(|o| {
@@ -236,11 +249,11 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
         // оставляем полностью рассчитанное сравнение по прогнозу.
         let pressed: Option<Vec<_>> = outcomes
             .iter()
-            .zip(order)
+            .zip(&order)
             .map(|(outcome, (_, _, strategy))| {
                 play_out(
                     ctx,
-                    strategy,
+                    *strategy,
                     outcome.first,
                     inputs,
                     &opponents,
@@ -256,7 +269,12 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
                     outcome.score = pressure.score;
                     outcome.trace = pressure.trace;
                 }
-                // Сравниваем позиции только после полного расчёта обоих прогнозов.
+            }
+            if branch {
+                replies::refine(ctx, inputs, &opponents, &mut outcomes, &order);
+            }
+            for outcome in &mut outcomes {
+                // Сравниваем позиции только после полного расчёта всех вариантов.
                 if outcome.died_at.is_none()
                     && let Some(bonuses) = &control
                 {
@@ -584,6 +602,7 @@ impl Opponents<'_> {
 enum Reply {
     Forecast,
     Pressure,
+    Branch([Option<Direction>; 2], Instant),
 }
 
 /// Разыграть стратегию, или `None`, если вышло время.
@@ -608,8 +627,12 @@ fn play_out(
     let mut kills = 0;
     let mut died_at = None;
     let mut trace = Vec::new();
+    let deadline = match reply {
+        Reply::Branch(_, end) => end.min(ctx.deadline),
+        _ => ctx.deadline,
+    };
     for step in 1..=w.depth {
-        if Instant::now() >= ctx.deadline {
+        if Instant::now() >= deadline {
             return None;
         }
         let mut moves: Vec<Direction> = gs
@@ -618,6 +641,16 @@ fn play_out(
             .iter()
             .map(|s| {
                 if s.id != me {
+                    if let Reply::Branch(path, _) = reply
+                        && let Some(Some(d)) = path.get(step as usize - 1)
+                    {
+                        return *d;
+                    }
+                    if ctx.is_duel()
+                        && let Some(d) = inputs.predictor.duel_move(&gs, s, ctx.settings, step)
+                    {
+                        return d;
+                    }
                     let model = opponents.model_for(&s.id);
                     predict::model_move(
                         &gs,
@@ -638,7 +671,7 @@ fn play_out(
         if matches!(reply, Reply::Pressure) {
             apply_pressure(&gs.board, &mut moves, opponents, range);
         }
-        if Instant::now() >= ctx.deadline {
+        if Instant::now() >= deadline {
             return None;
         }
         trace.push(

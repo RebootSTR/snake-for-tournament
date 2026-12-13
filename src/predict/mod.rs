@@ -6,12 +6,15 @@
 //!
 //! Для решений бота прогноз пересчитывается с погрешностью, измеренной по самой змейке
 //! (`Track::calibrated_eps`): пока змейку угадываем плохо или знаем о ней мало, прогноз осторожен.
+//! В дуэли можно включить отдельный прогноз по положению и длине (`duel`).
+//! Обычные веса обновляются и тогда, чтобы использовать их на дальних шагах.
 //! Где бот опирается на прогноз — раздел `[forecast]` в `settings.toml`.
 //!
 //! Напарники: если на поле есть змейка из нашей команды, это игра команда на команду. Тогда
 //! напарник каждой змейки известен: у наших — наши, у остальных — остальные. Модели «+team»
 //! смотрят на поле со знанием напарника, обычные — без него.
 
+pub mod duel;
 pub mod models;
 
 use std::collections::HashMap;
@@ -36,9 +39,11 @@ pub type Forecasts = HashMap<String, Probs>;
 /// Прогноз хода одной змейки.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Forecast {
-    /// Смесь моделей с текущими весами и погрешностью, измеренной по этой змейке.
+    /// Вероятности модели дуэли, если она включена, иначе смесь по истории.
     pub probs: Probs,
-    /// Индекс модели с наибольшим весом и её доля.
+    /// Использованы веса отдельной модели для дуэлей.
+    pub duel_model: bool,
+    /// Лидер библиотеки по истории и его доля, в том числе для дальних шагов.
     pub leader: usize,
     pub leader_weight: f64,
     /// Погрешность, с которой посчитан прогноз (`Track::calibrated_eps`).
@@ -50,7 +55,7 @@ pub struct Forecast {
 pub struct Stats {
     /// Сколько ходов змейки мы проверили.
     pub observed: u32,
-    /// Сколько раз самый вероятный ход смеси совпал с настоящим.
+    /// Сколько раз самый вероятный ход прогноза совпал с настоящим.
     pub hits: u32,
     /// То же для каждой модели отдельно.
     pub model_hits: Vec<u32>,
@@ -124,6 +129,8 @@ pub struct Track {
     pending: Option<(Coord, Vec<Guess>)>,
     /// На каком ходу сделан `pending`.
     pending_turn: Option<u32>,
+    /// Независимый прогноз для дуэли. История обычных моделей продолжает обновляться.
+    duel: Option<Probs>,
     /// Недавние ходы и промахи прогноза с забыванием `predict.calibration_forget`.
     recent_seen: f64,
     recent_missed: f64,
@@ -137,6 +144,7 @@ impl Track {
             log_weights: vec![0.0; models],
             pending: None,
             pending_turn: None,
+            duel: None,
             recent_seen: 0.0,
             recent_missed: 0.0,
             stats: Stats::new(models),
@@ -178,7 +186,11 @@ impl Track {
     fn learn(&mut self, dir: Direction, guesses: &[Guess], p: &PredictSettings) {
         let i = index(dir);
         self.stats.observed += 1;
-        let hit = argmax(&self.mixture(guesses, p.epsilon)) == i;
+        let hit = argmax(
+            &self
+                .duel
+                .unwrap_or_else(|| self.mixture(guesses, p.epsilon)),
+        ) == i;
         if hit {
             self.stats.hits += 1;
         }
@@ -263,6 +275,7 @@ impl Predictor {
                     m.guess(ctx)
                 })
                 .collect();
+            track.duel = duel::probabilities(&plain);
             track.pending = Some((snake.head, guesses));
             track.pending_turn = Some(gs.turn);
         }
@@ -277,11 +290,37 @@ impl Predictor {
         let leader = argmax(&w);
         let eps = track.calibrated_eps(p);
         Some(Forecast {
-            probs: track.mixture(guesses, eps),
+            duel_model: track.duel.is_some(),
+            probs: track.duel.unwrap_or_else(|| track.mixture(guesses, eps)),
             leader,
             leader_weight: w[leader],
             eps,
         })
+    }
+
+    /// На первом шаге используем готовый прогноз, дальше заново оцениваем положение
+    /// обеих голов на разыгрываемой доске. Ходы розыгрыша не попадают в историю.
+    pub(crate) fn duel_move(
+        &self,
+        gs: &GameState,
+        snake: &Battlesnake,
+        settings: &Settings,
+        step: u32,
+    ) -> Option<Direction> {
+        if step > settings.predict.duel_model_depth || gs.board.snakes.len() != 2 {
+            return None;
+        }
+        let cached = self
+            .tracks
+            .get(&snake.id)
+            .filter(|t| step == 1 && t.pending_turn == Some(gs.turn))
+            .and_then(|t| t.duel);
+        let probs = cached.or_else(|| {
+            let view = as_seen_by(gs, snake);
+            let ctx = Context::build(&view, Instant::now(), &Team::default(), None, settings);
+            duel::probabilities(&ctx)
+        })?;
+        Some(Direction::ALL[argmax(&probs)])
     }
 
     /// Прогнозы для всех змеек, сделанные на этом ходу (для `Context`).

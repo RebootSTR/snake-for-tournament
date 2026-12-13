@@ -1,0 +1,12 @@
+# Сравнивать с duel-guard-position-reply.toml. Меняется только модель соперника.
+[safety]
+duel_depth = 12
+
+[control]
+duel_hold_depth = 1
+duel_space_weight = 24.0
+duel_food_weight = 4.0
+duel_check_head_win = true
+
+[predict]
+duel_model_depth = 10

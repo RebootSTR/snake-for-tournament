@@ -1,0 +1,15 @@
+# Все безопасные направления и два шага ответов поверх duel-predict.
+[safety]
+duel_depth = 12
+
+[control]
+duel_all_moves = true
+duel_reply_depth = 2
+duel_reply_budget_ms = 20
+duel_hold_depth = 1
+duel_space_weight = 24.0
+duel_food_weight = 4.0
+duel_check_head_win = true
+
+[predict]
+duel_model_depth = 10

@@ -211,6 +211,8 @@ pub struct ControlSettings {
     pub duel_reply_depth: u32,
     pub duel_reply_budget_ms: u32,
     pub duel_check_head_win: bool,
+    pub duel_pin_ratio: f64,
+    pub duel_pin_weight: f64,
     pub duel_reserve_weight: f64,
     pub duel_reserve_fraction: f64,
     pub duel_fixed_cap: bool,
@@ -245,6 +247,8 @@ impl Default for ControlSettings {
             duel_reply_depth: 0,
             duel_reply_budget_ms: 20,
             duel_check_head_win: false,
+            duel_pin_ratio: 1.0,
+            duel_pin_weight: 0.0,
             duel_reserve_weight: 0.0,
             duel_reserve_fraction: 0.8,
             duel_fixed_cap: false,
@@ -269,6 +273,9 @@ pub struct SafetySettings {
     pub duel_fallback_depth: u32,
     pub duel_win_depth: u32,
     pub duel_win_budget_ms: u32,
+    pub duel_win_only_pinned: bool,
+    pub duel_tail_depth: u32,
+    pub duel_tail_budget_ms: u32,
     pub trio_depth: u32,
     pub four_depth: u32,
 }
@@ -282,6 +289,9 @@ impl Default for SafetySettings {
             duel_fallback_depth: 0,
             duel_win_depth: 0,
             duel_win_budget_ms: 10,
+            duel_win_only_pinned: false,
+            duel_tail_depth: 0,
+            duel_tail_budget_ms: 10,
             trio_depth: 0,
             four_depth: 0,
         }
@@ -529,6 +539,20 @@ impl Settings {
             1.0,
             500.0,
         )?;
+        if self.safety.duel_tail_depth != 0 {
+            range(
+                "safety.duel_tail_depth",
+                self.safety.duel_tail_depth.into(),
+                3.0,
+                12.0,
+            )?;
+        }
+        range(
+            "safety.duel_tail_budget_ms",
+            self.safety.duel_tail_budget_ms.into(),
+            1.0,
+            500.0,
+        )?;
         if self.safety.duel_fallback_depth != 0
             && self.safety.duel_fallback_depth >= self.safety.duel_depth
         {
@@ -628,6 +652,7 @@ impl Settings {
                 self.control.trio_supply_weight,
             ),
             ("control.duel_press", self.control.duel_press),
+            ("control.duel_pin_weight", self.control.duel_pin_weight),
             (
                 "control.duel_wall_cut_weight",
                 self.control.duel_wall_cut_weight,
@@ -655,6 +680,12 @@ impl Settings {
         ] {
             range(name, value, 0.0, 1000.0)?;
         }
+        range(
+            "control.duel_pin_ratio",
+            self.control.duel_pin_ratio,
+            0.1,
+            10.0,
+        )?;
         range(
             "control.duel_reserve_fraction",
             self.control.duel_reserve_fraction,

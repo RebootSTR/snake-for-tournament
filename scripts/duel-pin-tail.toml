@@ -1,0 +1,11 @@
+# Обе проверки в одной ревизии PUT /admin/settings.
+[control]
+duel_pin_ratio = 1.0
+duel_pin_weight = 24.0
+
+[safety]
+duel_win_only_pinned = true
+duel_win_depth = 12
+duel_win_budget_ms = 10
+duel_tail_depth = 12
+duel_tail_budget_ms = 10

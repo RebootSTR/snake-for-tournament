@@ -166,6 +166,15 @@ mod tests {
             "predict.duel_longer=[nan,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]",
             "predict.duel_shorter=[101.0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]",
             "control.duel_check_head_win=1",
+            "control.duel_pin_weight=-1",
+            "control.duel_pin_weight=nan",
+            "control.duel_pin_ratio=0",
+            "control.duel_pin_ratio=11",
+            "safety.duel_win_only_pinned=1",
+            "safety.duel_tail_depth=2",
+            "safety.duel_tail_depth=13",
+            "safety.duel_tail_budget_ms=0",
+            "safety.duel_tail_budget_ms=501",
             "control.duel_reserve_weight=-1",
             "control.duel_reserve_weight=nan",
             "control.duel_reserve_fraction=-0.1",
@@ -316,6 +325,13 @@ mod tests {
         assert_eq!(app.current().settings.predict.duel_equal[0], 1.0);
         assert_ne!(full.settings.predict.duel_equal[0], 1.0);
 
+        let profile = include_str!("../../scripts/duel-pin-tail.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        let combined = app.game("both".to_owned());
+        assert!(combined.config.settings.safety.duel_win_only_pinned);
+        assert_eq!(combined.config.settings.safety.duel_tail_depth, 12);
+        assert_eq!(combined.config.settings.control.duel_pin_weight, 24.0);
+        assert_eq!(existing.config.settings, base);
         assert_eq!(
             app.game("intercept".to_owned()).config.settings,
             attack.config.settings
@@ -323,6 +339,37 @@ mod tests {
         assert_eq!(send("DELETE", "").await.unwrap().status(), StatusCode::OK);
         assert_eq!(app.current().settings, base);
         assert_eq!(app.game("after".to_owned()).config.settings, *cfg);
+    }
+
+    #[test]
+    fn pin_and_tail_profiles_are_independent_on_the_duel_baseline() {
+        let base: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        assert_eq!(base.control.duel_pin_weight, 0.0);
+        assert!(!base.safety.duel_win_only_pinned);
+        assert_eq!(base.safety.duel_tail_depth, 0);
+
+        let pin = include_str!("../../scripts/duel-pin.toml");
+        let tail = include_str!("../../scripts/duel-tail.toml");
+        let both = include_str!("../../scripts/duel-pin-tail.toml");
+        let mut attack = base.clone();
+        attack.control.duel_pin_weight = 24.0;
+        attack.safety.duel_win_only_pinned = true;
+        attack.safety.duel_win_depth = 12;
+        let mut defense = base.clone();
+        defense.safety.duel_tail_depth = 12;
+        assert!(apply_revision(&base, pin).unwrap() == attack);
+        assert!(apply_revision(&base, tail).unwrap() == defense);
+        attack.safety.duel_tail_depth = 12;
+        assert!(apply_revision(&base, both).unwrap() == attack);
+
+        let tuned = apply_revision(
+            &base,
+            "control.duel_pin_ratio=0.65\nsafety.duel_tail_budget_ms=4\nsafety.duel_tail_depth=3",
+        )
+        .unwrap();
+        assert_eq!(tuned.control.duel_pin_ratio, 0.65);
+        assert_eq!(tuned.safety.duel_tail_budget_ms, 4);
+        assert_eq!(tuned.safety.duel_tail_depth, 3);
     }
 
     #[test]

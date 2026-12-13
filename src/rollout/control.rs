@@ -12,6 +12,7 @@ use super::{Outcome, group};
 #[derive(Clone, Copy)]
 enum Goal {
     Press,
+    Pin,
     Intercept,
     Contain,
     BlockTurn,
@@ -39,12 +40,37 @@ fn ready(ctx: &Context, goal: Goal) -> bool {
         ctx.me.health <= i32::from(d).saturating_add(ctx.settings.eat.health_margin)
     });
     let reserve = match goal {
-        Goal::Press | Goal::Intercept | Goal::Contain | Goal::BlockTurn => {
+        Goal::Press | Goal::Pin | Goal::Intercept | Goal::Contain | Goal::BlockTurn => {
             ctx.settings.squeeze.min_territory_ratio
         }
         Goal::Supply => 1.0,
     };
     !hungry && ctx.tactics.territory(ctx.me) as f64 >= ctx.me.length as f64 * reserve
+}
+
+pub(super) fn pinned(ctx: &Context) -> bool {
+    matches!(ctx.opponents.as_slice(), [op] if ctx.is_duel()
+        && (ctx.tactics.territory(op) as f64) < op.length as f64 * ctx.settings.control.duel_pin_ratio)
+}
+
+/// В тесноте даже короткая змейка может удерживать выход своим телом.
+/// Учитываем и направления, которые не предложила ни одна стратегия.
+pub(super) fn pin(ctx: &Context) -> Option<[f64; 4]> {
+    let weight = ctx.settings.control.duel_pin_weight;
+    if weight == 0.0 || !pinned(ctx) || !ready(ctx, Goal::Pin) {
+        return None;
+    }
+    let mut scores = [0.0; 4];
+    let mut low = 1.0_f64;
+    let mut high = 0.0_f64;
+    for m in ctx.good_moves() {
+        let held = worst_reply(ctx, Goal::Pin, m)?;
+        low = low.min(held);
+        high = high.max(held);
+        scores[m.dir as usize] = held;
+    }
+    (high > low && !ctx.time_left().is_zero())
+        .then(|| scores.map(|value| (value - low).max(0.0) * weight))
 }
 
 /// Обычный перехват предполагает движение прямо. Для прижима телом
@@ -193,7 +219,7 @@ fn value(ctx: &Context, goal: Goal, ate: bool, board: &Board) -> f64 {
     }
     if matches!(
         goal,
-        Goal::Press | Goal::Intercept | Goal::Contain | Goal::BlockTurn
+        Goal::Press | Goal::Pin | Goal::Intercept | Goal::Contain | Goal::BlockTurn
     ) {
         let other = &board.snakes[1 - me];
         let ratio = ctx.settings.squeeze.min_territory_ratio;
@@ -208,10 +234,15 @@ fn value(ctx: &Context, goal: Goal, ate: bool, board: &Board) -> f64 {
             return 0.0;
         }
         // Перехват начинается до того, как у жертвы кончился простор.
-        if !matches!(goal, Goal::Press) {
+        if !matches!(goal, Goal::Press | Goal::Pin) {
             return 1.0;
         }
-        let reserve = other.length as f64 * ratio;
+        let reserve = other.length as f64
+            * if matches!(goal, Goal::Pin) {
+                ctx.settings.control.duel_pin_ratio
+            } else {
+                ratio
+            };
         return (1.0 - claims.count[1 - me] as f64 / reserve).max(0.0);
     }
 

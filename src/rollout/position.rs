@@ -19,6 +19,52 @@ pub(super) fn ahead(ctx: &Context) -> bool {
     ctx.is_duel() && ctx.me.length > ctx.longest_opponent() && !hungry(ctx)
 }
 
+/// На границе кармана территория может упасть вдвое за один ход и всё ещё
+/// вмещать тело. Сравниваем запас до и после шага, включая рост от еды.
+pub(super) fn reserve(ctx: &Context, planned: Direction) -> Option<[f64; 4]> {
+    let c = &ctx.settings.control;
+    if c.duel_reserve_weight == 0.0 || !ctx.is_duel() || hungry(ctx) || ctx.time_left().is_zero() {
+        return None;
+    }
+    let spare = ctx.tactics.territory(ctx.me).saturating_sub(ctx.me.length);
+    let mut target = spare as f64 * c.duel_reserve_fraction;
+    // В начале игры даже половины поля обычно хватает с избытком.
+    // Как и у оценки розыгрыша, у запаса есть потолок относительно длины.
+    let cap = ctx.rollout_settings().territory_cap;
+    if cap > 0.0 {
+        target = target.min((cap - 1.0) * ctx.me.length as f64);
+    }
+    if target <= 0.0 || ctx.good_moves().take(2).count() < 2 {
+        return None;
+    }
+    // Уже не помещаемся — штатная проверка выхода сравнит абсолютный запас
+    // всех направлений. Здесь ловим потерю пространства до этого момента.
+    let margin = super::worst_exit_margin(ctx, planned);
+    if margin < 0 {
+        return None;
+    }
+    let retained = |room: i64| (room as f64 / target).clamp(0.0, 1.0);
+    let original = retained(margin);
+    if original >= 1.0 {
+        return None;
+    }
+    let mut scores = [0.0; 4];
+    let mut better = false;
+    for m in ctx.good_moves() {
+        if ctx.time_left().is_zero() {
+            return None;
+        }
+        let value = if m.dir == planned {
+            original
+        } else {
+            retained(super::worst_exit_margin(ctx, m.dir))
+        };
+        better |= value > original;
+        scores[m.dir as usize] = value * c.duel_reserve_weight;
+    }
+    (better && !ctx.time_left().is_zero()).then_some(scores)
+}
+
 pub(super) fn bonuses(ctx: &Context, outcomes: &[Outcome]) -> Option<[f64; 4]> {
     let c = &ctx.settings.control;
     if (c.duel_space_weight == 0.0 && c.duel_food_weight == 0.0)
@@ -176,6 +222,87 @@ mod tests {
         toml::from_str(include_str!("../../scripts/duel-position.toml")).unwrap()
     }
 
+    #[rustfmt::skip]
+    fn before_the_pocket() -> GameState {
+        // a093c164, ход 153. Слева еда за два хода, но наш запас падает с 42 до 6.
+        let mut gs = state(11,11,snake("us",&[
+            (2,7),(2,8),(2,9),(3,9),(4,9),(5,9),(5,8),(6,8),
+            (6,9),(7,9),(7,10),(8,10),(9,10),(9,9),(8,9),
+        ],73),vec![snake("op",&[
+            (3,2),(3,1),(3,0),(4,0),(5,0),(6,0),(7,0),(8,0),(8,1),
+            (9,1),(10,1),(10,2),(10,3),(9,3),(8,3),(8,4),(8,5),(8,6),
+        ],99)],&[(0,7),(0,9),(6,4),(7,1),(6,2),(3,4),(7,2)]);
+        gs.turn = 153;
+        gs.game.timeout = 5000;
+        gs
+    }
+
+    #[test]
+    fn reserve_finds_an_unproposed_exit_before_the_last_fork() {
+        use crate::predict::{self, Predictor};
+        use crate::rollout::{self, Inputs};
+        let gs = before_the_pocket();
+        let team = Team::default();
+        let mut cfg: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        let profile: Settings =
+            toml::from_str(include_str!("../../scripts/duel-reserve.toml")).unwrap();
+        cfg.control = profile.control;
+        cfg.control.duel_hold_budget_ms = 500;
+        cfg.safety.duel_depth = profile.safety.duel_depth;
+        let models: Vec<_> = predict::library()
+            .into_iter()
+            .filter(|m| m.name == "eat")
+            .collect();
+        let inputs = Inputs {
+            strategies: &crate::strategy::registry(),
+            models: &models,
+            predictor: &Predictor::default(),
+            team: &team,
+        };
+        let choose = |cfg: &Settings| {
+            let ctx = Context::build(&gs, Instant::now(), &team, None, cfg);
+            rollout::decide(&ctx, &inputs)
+        };
+        let mut disabled = cfg.clone();
+        disabled.control.duel_reserve_weight = 0.0;
+        let (old, plans) = choose(&disabled);
+        assert_eq!(old.dir, Left);
+        assert!(plans.iter().all(|p| p.first != Right));
+        let (new, _) = choose(&cfg);
+        assert_eq!(new.dir, Right);
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &cfg);
+        assert_eq!(rollout::worst_exit_margin(&ctx, old.dir), 6);
+        assert_eq!(rollout::worst_exit_margin(&ctx, new.dir), 39);
+    }
+
+    #[test]
+    fn reserve_respects_the_cap_hunger_deadline_and_game_stage() {
+        let gs = before_the_pocket();
+        let mut cfg = Settings::default();
+        cfg.control.duel_reserve_weight = 40.0;
+        let team = Team::default();
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &cfg);
+        let bonus = reserve(&ctx, Left).unwrap();
+        assert_eq!(bonus[Left as usize], 16.0);
+        assert_eq!(bonus[Right as usize], 40.0);
+        assert!(reserve(&ctx, Down).is_none());
+        let mut expired = ctx;
+        expired.deadline = Instant::now();
+        assert!(reserve(&expired, Left).is_none());
+        let mut hungry = gs.clone();
+        hungry.you.health = 2;
+        hungry.board.snakes[0] = hungry.you.clone();
+        let ctx = Context::build(&hungry, Instant::now(), &team, None, &cfg);
+        assert!(reserve(&ctx, Left).is_none());
+        let mut group = gs;
+        group
+            .board
+            .snakes
+            .push(snake("third", &[(0, 1), (0, 2), (0, 3)], 90));
+        let ctx = Context::build(&group, Instant::now(), &team, None, &cfg);
+        assert!(reserve(&ctx, Left).is_none());
+    }
+
     fn search() -> Search {
         let c = experiment().control;
         Search {
@@ -216,6 +343,27 @@ mod tests {
             (1,8),(2,8),(3,8),(3,7),(3,6),(3,5),(3,4),(3,3),(4,3),(4,2),(4,1),
             (4,0),(5,0),(6,0),(7,0),(7,1),(6,1),(5,1),(5,2)
         ],85)],&[(0,7),(0,6),(7,10),(1,1)])
+    }
+
+    #[test]
+    fn immediate_reply_keeps_zero_pinned_instead_of_chasing_food() {
+        // f886f6c2, ход 96. Вверх за едой открывает Zero 64 клетки,
+        // вниз оставляет ему не больше 16 при любом ответе.
+        #[rustfmt::skip]
+        let gs = state(11, 11, snake("us", &[
+            (4,4),(5,4),(5,5),(5,6),(4,6),(4,7),(4,8),(4,9),(5,9),(5,8),
+            (5,7),(6,7),(6,6),(6,5)
+        ], 66), vec![snake("Zero", &[
+            (2,2),(2,3),(2,4),(2,5),(2,6),(1,6),(0,6),(0,7),(1,7),(2,7),
+            (3,7),(3,6),(3,5)
+        ], 98)], &[(2,0),(2,9)]);
+        let mut cfg: Settings =
+            toml::from_str(include_str!("../../scripts/duel-guard-position.toml")).unwrap();
+        cfg.control.duel_hold_budget_ms = 500;
+        let ctx = Context::build(&gs, Instant::now(), &Team::default(), None, &cfg);
+        let delta = bonuses(&ctx, &pair([Down, Up])).unwrap();
+        // Оценки исходных линий из повтора партии на 6f305b3.
+        assert!(30.8 + delta[Down as usize] > 36.85 + delta[Up as usize]);
     }
 
     #[test]

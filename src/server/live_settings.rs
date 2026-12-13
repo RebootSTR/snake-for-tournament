@@ -143,6 +143,12 @@ mod tests {
         assert_eq!(existing.config.settings, base);
         for invalid in [
             "control.duel_fixed_cap=1",
+            "control.duel_check_head_win=1",
+            "control.duel_reserve_weight=-1",
+            "control.duel_reserve_weight=nan",
+            "control.duel_reserve_fraction=-0.1",
+            "control.duel_reserve_fraction=1.1",
+            "control.duel_reserve_fraction=nan",
             "control.duel_space_weight=-1",
             "control.duel_food_weight=nan",
             "control.duel_food_horizon=0",
@@ -151,6 +157,8 @@ mod tests {
             "control.duel_intercept_weight=-1",
             "control.duel_parallel_weight=nan",
             "control.duel_contain_weight=-1",
+            "control.duel_wall_cut_weight=-1",
+            "control.duel_wall_cut_weight=nan",
             "control.duel_intercept_rows=0",
             "control.duel_intercept_rows=6",
             "control.duel_intercept_range=0",
@@ -202,6 +210,47 @@ mod tests {
         assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
         assert_eq!(app.current().settings.safety.duel_depth, 12);
         assert_eq!(app.current().settings.control, base.control);
+        let guard = app.game("guard".to_owned());
+        let profile = include_str!("../../scripts/duel-guard-position.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        let mut expected = guard.config.settings.clone();
+        expected.control.duel_hold_depth = 1;
+        expected.control.duel_space_weight = 24.0;
+        expected.control.duel_food_weight = 4.0;
+        assert_eq!(app.current().settings, expected);
+        assert_eq!(guard.config.settings.control, base.control);
+        let position = app.game("position".to_owned());
+        assert!(!position.config.settings.control.duel_check_head_win);
+        let profile = include_str!("../../scripts/duel-guard-position-exit.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        let mut exit = expected.clone();
+        exit.control.duel_exit_weight = 20.0;
+        assert_eq!(app.current().settings, exit);
+        let profile = include_str!("../../scripts/duel-guard-position-reply.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        expected.control.duel_check_head_win = true;
+        assert_eq!(app.current().settings, expected);
+        assert!(!position.config.settings.control.duel_check_head_win);
+        let profile = include_str!("../../scripts/duel-reserve.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        expected.control.duel_reserve_weight = 40.0;
+        expected.control.duel_reserve_fraction = 0.8;
+        assert_eq!(app.current().settings, expected);
+        let reserve = app.game("reserve".to_owned());
+        assert_eq!(
+            send("PUT", "control.duel_reserve_fraction=0.5")
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(app.current().settings.control.duel_reserve_fraction, 0.5);
+        assert_eq!(reserve.config.settings, expected);
+        let profile = include_str!("../../scripts/duel-wall-cut.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        expected.control.duel_wall_cut_weight = 32.0;
+        assert_eq!(app.current().settings, expected);
+        assert_eq!(reserve.config.settings.control.duel_wall_cut_weight, 0.0);
         assert_eq!(
             app.game("intercept".to_owned()).config.settings,
             attack.config.settings

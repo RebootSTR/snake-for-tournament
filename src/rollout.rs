@@ -58,8 +58,18 @@ pub struct Outcome {
     pub died_at: Option<u32>,
     pub score: f64,
     /// Разыгранное будущее: на каждом ходу розыгрыша — куда пошла голова каждой змейки (id, клетка).
-    /// Для разбора и просмотра игр; бот это не использует.
+    /// Используется для разбора игр и проверки прогноза встречи голов в дуэли.
     pub trace: Vec<Vec<(String, Coord)>>,
+}
+
+impl Outcome {
+    fn predicts_head_win(&self) -> bool {
+        self.died_at.is_none()
+            && self
+                .trace
+                .last()
+                .is_some_and(|step| matches!(step.as_slice(), [(_, a), (_, b)] if a == b))
+    }
 }
 
 /// Чем кончился один розыгрыш.
@@ -155,7 +165,13 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
     let defend = defending(ctx);
     let access = access::bonuses(ctx);
     let intercept = control::intercept(ctx);
-    let all_exits = defend || access.is_some();
+    let reserve = if outcomes.len() == order.len() && ctx.settings.control.duel_reserve_weight > 0.0
+    {
+        best_outcome(&outcomes).and_then(|best| position::reserve(ctx, best.first))
+    } else {
+        None
+    };
+    let all_exits = defend || access.is_some() || reserve.is_some();
     let original_count = outcomes.len();
     if (all_exits || intercept.is_some()) && outcomes.len() == order.len() {
         for m in ctx.good_moves() {
@@ -187,6 +203,7 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
         control::bonuses(ctx, &outcomes),
         access,
         intercept,
+        reserve,
         position::bonuses(ctx, &outcomes),
     ]
     .into_iter()
@@ -205,6 +222,11 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
                                 >= best.score + bonus[best.first as usize]
                     })
                 }) || matches!(best.strategy, "hunt" | "squeeze")
+                    // Даже поход за едой может выиграть в прогнозе лишь потому,
+                    // что через несколько шагов соперник сам идёт под нашу голову.
+                    || (ctx.settings.control.duel_check_head_win
+                        && ctx.is_duel()
+                        && best.predicts_head_win())
                     || ctx.opponents.iter().any(|o| {
                         o.length < ctx.me.length
                             && o.head.is_adjacent(ctx.move_info(best.first).target)
@@ -1198,6 +1220,53 @@ mod tests {
         assert_eq!(brain::decide(&ctx, &strategies).dir, Direction::Right);
         let (decision, outcomes) = decide(&ctx, &inputs);
         assert_eq!(decision.dir, Direction::Down, "{outcomes:?}");
+    }
+
+    #[test]
+    fn lynx_can_dodge_the_head_win_predicted_by_the_food_plan() {
+        use Direction::{Down, Up};
+
+        // Arena 43b664c0, ход 246. В модели eat встреча голов на десятом шаге.
+        #[rustfmt::skip]
+        let mut gs = state(11, 11, snake("me", &[
+            (7,5),(6,5),(6,4),(5,4),(5,5),(5,6),(5,7),(4,7),(4,8),(4,9),(4,10),(3,10),
+            (3,9),(3,8),(3,7),(3,6),(3,5),(3,4),(3,3),(2,3),(1,3),(0,3),(0,4),(0,4),
+        ],100), vec![snake("Lynx", &[
+            (8,2),(7,2),(6,2),(5,2),(5,1),(5,0),(4,0),(3,0),(2,0),(1,0),
+            (1,1),(0,1),(0,2),(1,2),(2,2),(3,2),(3,1),(4,1),(4,2),(4,3),
+        ],93)], &[(10,2),(8,3),(8,9),(9,2)]);
+        gs.turn = 246;
+        gs.game.timeout = 5000;
+        let models: Vec<_> = library().into_iter().filter(|m| m.name == "eat").collect();
+        let strategies = strategy::registry();
+        let predictor = Predictor::default();
+        let team = Team::default();
+        let inputs = inputs(&strategies, &models, &predictor, &team);
+        let mut cfg: Settings = toml::from_str(include_str!("../settings.toml")).unwrap();
+        cfg.control.duel_space_weight = 24.0;
+        cfg.control.duel_food_weight = 4.0;
+        cfg.control.duel_hold_depth = 1;
+        cfg.control.duel_hold_budget_ms = 500;
+        let choose = |cfg: &Settings| {
+            let ctx = Context::build(&gs, Instant::now(), &team, None, cfg);
+            decide(&ctx, &inputs)
+        };
+        let (original, plans) = choose(&cfg);
+        assert_eq!((original.strategy, original.dir), ("eat", Up));
+        let eat = plans.iter().find(|p| p.strategy == "eat").unwrap();
+        assert!(eat.predicts_head_win());
+        assert_eq!(eat.trace.len(), 10);
+
+        cfg.control.duel_check_head_win = true;
+        let (checked, plans) = choose(&cfg);
+        assert_eq!((checked.strategy, checked.dir), ("squeeze", Down));
+        assert!(
+            !plans
+                .iter()
+                .find(|p| p.strategy == "eat")
+                .unwrap()
+                .predicts_head_win()
+        );
     }
 
     #[test]

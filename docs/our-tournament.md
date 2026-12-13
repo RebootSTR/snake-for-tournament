@@ -6,6 +6,21 @@
 >
 > Затем восемь лучших змеек выходят в личный плей-офф. Четвертьфинал и полуфинал — по одной дуэли, финал — до трёх побед (Bo5). Командный кубок забирает команда, которая набрала больше очков за четыре тура. Если очков поровну, кубок достаётся команде личного чемпиона. Все бои в режиме Standard на поле 11×11.
 
+## Соперники для тестов на Arena
+
+С 13 декабря 2026 года берём эти десять профилей в указанном порядке. В дуэлях на каждую конфигурацию проводим два круга по десять игр. Запускаем до 20 одновременно, по две на соперника. Меняем настройки после завершения всех 20. Для повторов сохраняем ID даже после переименования змейки. Партии со случайным составом и прежними соперниками из рейтинга считаем отдельно. Для группового этапа напарники задаются независимо в `team.names`.
+
+1. [Angelina](https://arena.battlesnake.com/battlesnakes/41cf034b-b0d6-4eac-88c6-bd5986ac4b91/profile)
+2. [Assorti](https://arena.battlesnake.com/battlesnakes/75a140af-8c90-43c7-bf0d-dd54bc9c35e9/profile)
+3. [Lynx](https://arena.battlesnake.com/battlesnakes/f55b6aee-cf9a-4115-8a9b-a087c47faec2/profile)
+4. [Zmeika](https://arena.battlesnake.com/battlesnakes/33e04a5d-3a7f-41a2-a4c7-010e378d53f1/profile)
+5. [Andeo](https://arena.battlesnake.com/battlesnakes/dce6f77a-de05-42ca-b8e1-97ae03449bc4/profile)
+6. [Astral](https://arena.battlesnake.com/battlesnakes/20ef8b7d-34c5-4ea8-be49-341fe862d520/profile)
+7. [CopperLoop](https://arena.battlesnake.com/battlesnakes/8d024b1b-3a5a-4c9d-b6e3-f19e04a2caa0/profile)
+8. [YAblo4ko](https://arena.battlesnake.com/battlesnakes/2058f50b-697c-4468-951f-1974f0f401d2/profile)
+9. [FrostbiteA13](https://arena.battlesnake.com/battlesnakes/ee25286d-1b76-4703-8137-fe56c657cc53/profile)
+10. [AlphaPVP](https://arena.battlesnake.com/battlesnakes/eb659061-a0cb-4529-ad23-521b3f96e77b/profile)
+
 ## Групповой этап
 
 - **4 тура**, в каждом туре у змейки ровно один бой.

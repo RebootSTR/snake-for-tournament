@@ -203,9 +203,13 @@ pub struct ControlSettings {
     pub duel_intercept_weight: f64,
     pub duel_parallel_weight: f64,
     pub duel_contain_weight: f64,
+    pub duel_wall_cut_weight: f64,
     pub duel_intercept_range: u32,
     pub duel_intercept_rows: i32,
     pub duel_recover: f64,
+    pub duel_check_head_win: bool,
+    pub duel_reserve_weight: f64,
+    pub duel_reserve_fraction: f64,
     pub duel_fixed_cap: bool,
     pub duel_space_weight: f64,
     pub duel_food_weight: f64,
@@ -230,9 +234,13 @@ impl Default for ControlSettings {
             duel_intercept_weight: 0.0,
             duel_parallel_weight: 0.0,
             duel_contain_weight: 0.0,
+            duel_wall_cut_weight: 0.0,
             duel_intercept_range: 6,
             duel_intercept_rows: 2,
             duel_recover: 0.0,
+            duel_check_head_win: false,
+            duel_reserve_weight: 0.0,
+            duel_reserve_fraction: 0.8,
             duel_fixed_cap: false,
             duel_space_weight: 0.0,
             duel_food_weight: 0.0,
@@ -584,6 +592,10 @@ impl Settings {
             ),
             ("control.duel_press", self.control.duel_press),
             (
+                "control.duel_wall_cut_weight",
+                self.control.duel_wall_cut_weight,
+            ),
+            (
                 "control.duel_contain_weight",
                 self.control.duel_contain_weight,
             ),
@@ -597,11 +609,21 @@ impl Settings {
             ),
             ("control.duel_recover", self.control.duel_recover),
             ("control.duel_space_weight", self.control.duel_space_weight),
+            (
+                "control.duel_reserve_weight",
+                self.control.duel_reserve_weight,
+            ),
             ("control.duel_food_weight", self.control.duel_food_weight),
             ("control.trio_setup", self.control.trio_setup),
         ] {
             range(name, value, 0.0, 1000.0)?;
         }
+        range(
+            "control.duel_reserve_fraction",
+            self.control.duel_reserve_fraction,
+            0.0,
+            1.0,
+        )?;
         range(
             "control.duel_intercept_range",
             self.control.duel_intercept_range.into(),

@@ -1,0 +1,12 @@
+# Защита и позиция с проверкой уклонения и сохранением запаса территории.
+# Меняется через PUT /admin/settings после публикации новых полей.
+[safety]
+duel_depth = 12
+
+[control]
+duel_hold_depth = 1
+duel_space_weight = 24.0
+duel_food_weight = 4.0
+duel_check_head_win = true
+duel_reserve_weight = 40.0
+duel_reserve_fraction = 0.8

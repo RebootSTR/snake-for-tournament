@@ -1,0 +1,10 @@
+# К защите и оценке позиции добавляем ранний выход в открытое поле.
+# Профиль целиком применяется через PUT /admin/settings на 6f305b3.
+[safety]
+duel_depth = 12
+
+[control]
+duel_hold_depth = 1
+duel_space_weight = 24.0
+duel_food_weight = 4.0
+duel_exit_weight = 20.0

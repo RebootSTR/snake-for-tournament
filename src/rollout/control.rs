@@ -14,6 +14,7 @@ enum Goal {
     Press,
     Intercept,
     Contain,
+    BlockTurn,
     Supply,
 }
 
@@ -38,14 +39,16 @@ fn ready(ctx: &Context, goal: Goal) -> bool {
         ctx.me.health <= i32::from(d).saturating_add(ctx.settings.eat.health_margin)
     });
     let reserve = match goal {
-        Goal::Press | Goal::Intercept | Goal::Contain => ctx.settings.squeeze.min_territory_ratio,
+        Goal::Press | Goal::Intercept | Goal::Contain | Goal::BlockTurn => {
+            ctx.settings.squeeze.min_territory_ratio
+        }
         Goal::Supply => 1.0,
     };
     !hungry && ctx.tactics.territory(ctx.me) as f64 >= ctx.me.length as f64 * reserve
 }
 
-/// Соперник может свернуть. Его прямой ход задаёт только цель перехвата,
-/// а свой выход и сохранение перевеса при атаке проверяем при каждом ответе.
+/// Обычный перехват предполагает движение прямо. Для прижима телом
+/// рассматриваем также поворот вдоль стены, если выход к центру закрыт.
 pub(super) fn intercept(ctx: &Context) -> Option<[f64; 4]> {
     let c = &ctx.settings.control;
     let [op] = ctx.opponents.as_slice() else {
@@ -58,9 +61,9 @@ pub(super) fn intercept(ctx: &Context) -> Option<[f64; 4]> {
             c.duel_parallel_weight,
         ),
         std::cmp::Ordering::Less => (Goal::Contain, c.duel_contain_weight, 0.0),
-        std::cmp::Ordering::Equal => return None,
+        std::cmp::Ordering::Equal => (Goal::Contain, 0.0, 0.0),
     };
-    if approach + parallel == 0.0
+    if approach + parallel + c.duel_wall_cut_weight == 0.0
         || ctx.me.health <= ctx.settings.eat.health_margin
         || ctx.me.head.manhattan(op.head) > c.duel_intercept_range
         || !ready(ctx, goal)
@@ -73,30 +76,57 @@ pub(super) fn intercept(ctx: &Context) -> Option<[f64; 4]> {
     let forward = Direction::ALL
         .into_iter()
         .find(|&d| neck.step(d) == op.head)?;
-    let target = op.head.step(forward);
-    if !ctx.grid.passable_at(target, 1) {
-        return None;
-    }
+    let mut scores = [0.0_f64; 4];
     let board = &ctx.state.board;
-    let vertical = matches!(forward, Direction::Up | Direction::Down);
-    let cross = |p: Coord| if vertical { p.x } else { p.y };
-    let end = if vertical { board.width } else { board.height } - 1;
-    let low = cross(op.head) <= end - cross(op.head);
-    let inset = |p: Coord| if low { cross(p) } else { end - cross(p) };
-    if inset(op.head) >= c.duel_intercept_rows {
-        return None;
-    }
-
-    let mut scores = [0.0; 4];
-    for m in ctx.good_moves() {
-        if inset(m.target) <= inset(op.head)
-            || m.target.manhattan(target) >= ctx.me.head.manhattan(target)
-        {
+    for along in ctx.tactics.legal_moves(op) {
+        let straight = along == forward && approach + parallel > 0.0;
+        if !straight && c.duel_wall_cut_weight == 0.0 {
             continue;
         }
-        let weight = approach + if m.dir == forward { parallel } else { 0.0 };
-        if weight > 0.0 {
-            scores[m.dir as usize] = weight * worst_reply(ctx, goal, m)?;
+        let vertical = matches!(along, Direction::Up | Direction::Down);
+        let cross = |p: Coord| if vertical { p.x } else { p.y };
+        let end = if vertical { board.width } else { board.height } - 1;
+        let low = cross(op.head) <= end - cross(op.head);
+        let inset = |p: Coord| if low { cross(p) } else { end - cross(p) };
+        if inset(op.head) >= c.duel_intercept_rows {
+            continue;
+        }
+        let inward = match (vertical, low) {
+            (true, true) => Direction::Right,
+            (true, false) => Direction::Left,
+            (false, true) => Direction::Up,
+            (false, false) => Direction::Down,
+        };
+        let target = op.head.step(along);
+        // AlphaPVP, 93b0fc69. Продвигаемся на клетку впереди следующей
+        // головы, на соседнем ряду со стороны центра. При параллельном
+        // движении расстояние до головы не сокращается.
+        let cut = (c.duel_wall_cut_weight > 0.0 && !ctx.grid.passable_at(op.head.step(inward), 1))
+            .then(|| target.step(along).step(inward));
+        for m in ctx.good_moves() {
+            if inset(m.target) <= inset(op.head) {
+                continue;
+            }
+            let mut score = 0.0;
+            if straight && m.target.manhattan(target) < ctx.me.head.manhattan(target) {
+                let weight = approach + if m.dir == forward { parallel } else { 0.0 };
+                if weight > 0.0 {
+                    score = weight * worst_reply(ctx, goal, m)?;
+                }
+            }
+            if cut == Some(m.target) {
+                // Проверяем своё выживание и запас места при всех ответах,
+                // включая уход противника в противоположную сторону.
+                let cut_goal = if along == forward {
+                    Goal::Contain
+                } else {
+                    Goal::BlockTurn
+                };
+                score += c.duel_wall_cut_weight * worst_reply(ctx, cut_goal, m)?;
+            }
+            // Несколько возможных поворотов не увеличивают вес одного хода.
+            let slot = &mut scores[m.dir as usize];
+            *slot = slot.max(score);
         }
     }
     (!ctx.time_left().is_zero() && scores.iter().any(|&v| v > 0.0)).then_some(scores)
@@ -161,12 +191,20 @@ fn value(ctx: &Context, goal: Goal, ate: bool, board: &Board) -> f64 {
     if claims.count[me] < us.length || !tactics::has_exit(board, &us.id) {
         return 0.0;
     }
-    if matches!(goal, Goal::Press | Goal::Intercept | Goal::Contain) {
+    if matches!(
+        goal,
+        Goal::Press | Goal::Intercept | Goal::Contain | Goal::BlockTurn
+    ) {
         let other = &board.snakes[1 - me];
         let ratio = ctx.settings.squeeze.min_territory_ratio;
         if (claims.count[me] as f64) < us.length as f64 * ratio
-            || (!matches!(goal, Goal::Contain) && us.length <= other.length)
+            || (matches!(goal, Goal::Press | Goal::Intercept) && us.length <= other.length)
         {
+            return 0.0;
+        }
+        // Если соперник только подходит к стене, мы ещё не знаем, куда
+        // он повернёт. Не открываем ему поле, если он выберет другую сторону.
+        if matches!(goal, Goal::BlockTurn) && claims.count[1 - me] > ctx.tactics.territory(other) {
             return 0.0;
         }
         // Перехват начинается до того, как у жертвы кончился простор.
@@ -224,6 +262,97 @@ mod tests {
         let team = Team::default();
         let ctx = Context::build(gs, Instant::now(), &team, None, settings);
         intercept(&ctx)
+    }
+
+    #[rustfmt::skip]
+    fn alpha_at_the_wall() -> GameState {
+        // 93b0fc69, ход 259 глазами AlphaPVP. Голова на (6,3), противник идёт влево.
+        let mut gs = state(11, 11, snake("us", &[
+            (6,3),(7,3),(7,4),(7,5),(7,6),(7,7),(7,8),(8,8),
+            (8,7),(8,6),(8,5),(8,4),(8,3),(8,2),(7,2),(7,1),
+        ],87), vec![snake("op", &[
+            (8,1),(9,1),(10,1),(10,2),(9,2),(9,3),(10,3),(10,4),(10,5),(10,6),
+            (10,7),(10,8),(10,9),(10,10),(9,10),(8,10),(7,10),(6,10),(5,10),
+            (4,10),(3,10),(3,9),(2,9),(2,8),(2,7),(1,7),
+        ],97)], &[(10,0),(8,0),(1,8),(9,0),(7,9),(5,4),(4,5),(9,5)]);
+        gs.turn = 259;
+        gs.game.timeout = 5000;
+        gs
+    }
+
+    #[test]
+    fn short_snake_gets_in_front_then_holds_the_lane_until_the_corner() {
+        let mut gs = alpha_at_the_wall();
+        let mut cfg: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        let profile: Settings =
+            toml::from_str(include_str!("../../scripts/duel-wall-cut.toml")).unwrap();
+        cfg.control = profile.control;
+        cfg.control.duel_hold_budget_ms = 500;
+        cfg.safety.duel_depth = profile.safety.duel_depth;
+        let team = Team::default();
+        let models: Vec<_> = predict::library()
+            .into_iter()
+            .filter(|m| m.name == "all")
+            .collect();
+        let inputs = Inputs {
+            strategies: &strategy::registry(),
+            models: &models,
+            predictor: &Predictor::default(),
+            team: &team,
+        };
+        let decide = |game: &GameState, settings: &Settings| {
+            let ctx = Context::build(game, Instant::now(), &team, None, settings);
+            rollout::decide_move(&ctx, &inputs).dir
+        };
+        let mut before = cfg.clone();
+        before.control.duel_wall_cut_weight = 0.0;
+        assert_eq!(decide(&gs, &before), Up);
+        for expected in [Down, Left, Left, Left, Left, Left, Left, Up] {
+            let actual = decide(&gs, &cfg);
+            assert_eq!(actual, expected, "turn {}", gs.turn);
+            assert!(crate::sim::advance(&mut gs, &[actual, Left]).is_empty());
+        }
+        assert_eq!(gs.you.head, Coord::new(0, 3));
+        assert_eq!(gs.board.snakes[1].head, Coord::new(0, 1));
+    }
+
+    #[test]
+    fn wall_cut_requires_a_blocked_inward_turn_and_safe_food_margin() {
+        let mut gs = alpha_at_the_wall();
+        let mut cfg = Settings::default();
+        assert!(intercept_scores(&gs, &cfg).is_none());
+        cfg.control.duel_wall_cut_weight = 32.0;
+        assert_eq!(intercept_scores(&gs, &cfg).unwrap()[Down as usize], 32.0);
+        gs.you.health = 2;
+        gs.board.snakes[0] = gs.you.clone();
+        assert!(intercept_scores(&gs, &cfg).is_none());
+        gs.you = snake("us", &[(6, 3), (7, 3), (7, 4)], 87);
+        gs.board.snakes[0] = gs.you.clone();
+        assert!(intercept_scores(&gs, &cfg).is_none());
+    }
+
+    #[test]
+    fn anticipate_a_turn_only_if_the_other_turn_does_not_open_the_field() {
+        let mut cfg = Settings::default();
+        cfg.control.duel_wall_cut_weight = 32.0;
+        // 22f515a1, ход 74. Andeo длиннее, подошёл к верхней стене.
+        // Ход влево сохраняет прижим и при его повороте в другую сторону.
+        #[rustfmt::skip]
+        let andeo = state(11,11,snake("us",&[
+            (8,8),(8,9),(9,9),(9,8),(9,7),(9,6),(9,5),(9,4),(9,3),(9,2),(8,2),
+        ],87),vec![snake("op",&[
+            (5,9),(5,8),(5,7),(5,6),(6,6),(6,5),(6,4),(6,3),(6,2),(6,1),(5,1),(4,1),
+        ],87)],&[(10,0),(3,4),(0,6),(2,9),(3,9)]);
+        assert_eq!(intercept_scores(&andeo, &cfg).unwrap()[Left as usize], 32.0);
+
+        // cae82ef8, ход 51. При уходе вниз Zmeika может получить 69 клеток.
+        #[rustfmt::skip]
+        let zmeika = state(11,11,snake("us",&[
+            (5,2),(5,3),(5,4),(5,5),(5,6),(5,7),
+        ],88),vec![snake("op",&[
+            (3,0),(3,1),(2,1),(2,2),(2,3),(2,4),(2,5),(2,6),(2,7),(2,7),
+        ],100)],&[(1,10),(5,1),(5,9)]);
+        assert!(intercept_scores(&zmeika, &cfg).is_none());
     }
 
     #[test]

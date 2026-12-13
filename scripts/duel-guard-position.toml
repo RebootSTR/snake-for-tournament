@@ -1,0 +1,9 @@
+# Дуэль. Сравнить пространство и доступ к еде после ближайшего ответа.
+# Для PUT /admin/settings передавать весь файл, включая защиту.
+[safety]
+duel_depth = 12
+
+[control]
+duel_hold_depth = 1
+duel_space_weight = 24.0
+duel_food_weight = 4.0

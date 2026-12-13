@@ -200,6 +200,11 @@ pub struct ControlSettings {
     pub duel_defense_range: u32,
     pub duel_defense_ratio: f64,
     pub duel_press: f64,
+    pub duel_intercept_weight: f64,
+    pub duel_parallel_weight: f64,
+    pub duel_contain_weight: f64,
+    pub duel_intercept_range: u32,
+    pub duel_intercept_rows: i32,
     pub duel_recover: f64,
     pub duel_fixed_cap: bool,
     pub duel_space_weight: f64,
@@ -222,6 +227,11 @@ impl Default for ControlSettings {
             duel_defense_range: 0,
             duel_defense_ratio: 1.0,
             duel_press: 0.0,
+            duel_intercept_weight: 0.0,
+            duel_parallel_weight: 0.0,
+            duel_contain_weight: 0.0,
+            duel_intercept_range: 6,
+            duel_intercept_rows: 2,
             duel_recover: 0.0,
             duel_fixed_cap: false,
             duel_space_weight: 0.0,
@@ -573,6 +583,18 @@ impl Settings {
                 self.control.trio_supply_weight,
             ),
             ("control.duel_press", self.control.duel_press),
+            (
+                "control.duel_contain_weight",
+                self.control.duel_contain_weight,
+            ),
+            (
+                "control.duel_intercept_weight",
+                self.control.duel_intercept_weight,
+            ),
+            (
+                "control.duel_parallel_weight",
+                self.control.duel_parallel_weight,
+            ),
             ("control.duel_recover", self.control.duel_recover),
             ("control.duel_space_weight", self.control.duel_space_weight),
             ("control.duel_food_weight", self.control.duel_food_weight),
@@ -580,6 +602,18 @@ impl Settings {
         ] {
             range(name, value, 0.0, 1000.0)?;
         }
+        range(
+            "control.duel_intercept_range",
+            self.control.duel_intercept_range.into(),
+            1.0,
+            20.0,
+        )?;
+        range(
+            "control.duel_intercept_rows",
+            self.control.duel_intercept_rows.into(),
+            1.0,
+            5.0,
+        )?;
         range(
             "control.duel_food_horizon",
             self.control.duel_food_horizon.into(),
@@ -781,7 +815,7 @@ fn apply_shortcuts(table: &mut Table, env: &dyn Fn(&str) -> Option<String>) -> R
     Ok(())
 }
 
-/// `SNAKE_SET="eat.length_lead=3; forecast.heads=true; team.names=[\"a\",\"b\"]"`.
+/// `SNAKE_SET="eat.length_lead=1; forecast.heads=true; team.names=[\"a\",\"b\"]"`.
 /// Значение читается как в TOML; если не получилось — как строка.
 fn apply_set(table: &mut Table, set: &str) -> Result<(), String> {
     for item in set.split(';').map(str::trim).filter(|x| !x.is_empty()) {
@@ -856,7 +890,11 @@ mod tests {
                 ..Default::default()
             }
         );
-        assert_eq!(baseline.eat.duel_lead_limit, 6);
+        assert_eq!(baseline.eat.duel_lead_limit, 3);
+        assert_eq!(baseline.rollout_for(1).depth, 10);
+        assert_eq!(baseline.rollout.depth, 5);
+        assert_eq!(baseline.rollout_for(2), baseline.rollout);
+        assert_eq!(baseline.rollout_for(3), baseline.rollout);
         let old = from_sources(Some(REPO_FILE), &|key| {
             (key == "SNAKE_SET").then(|| "control.trio_setup=0;eat.duel_lead_limit=0".to_owned())
         })

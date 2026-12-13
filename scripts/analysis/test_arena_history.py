@@ -12,17 +12,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import arena_history
 
 
-def recording(*survivors):
+def recording(*survivors, players=4):
     frames = []
     for turn, alive in enumerate(survivors):
         snakes = [{"Name": "FatTastySnakie" if i == 0 else str(i), "ID": str(i),
-                   "Death": None if i in alive else {"Turn": turn}} for i in range(4)]
+                   "Death": None if i in alive else {"Turn": turn}} for i in range(players)]
         frames.append({"Turn": turn, "Snakes": snakes})
     return {"id": str(uuid4()), "game_type": "standard", "status": "finished",
             "created_at": "2026-12-11T12:01:00Z", "board": "11x11", "frames": frames}
 
 
 class ArenaHistoryTest(unittest.TestCase):
+    def test_direct_duel_only_counts_the_duel(self):
+        for final, won in [([0], True), ([1], False), ([], False)]:
+            with self.subTest(final=final):
+                game = recording(range(2), final, players=2)
+                self.assertEqual(arena_history.outcomes(game), ({1: won}, won))
+
+    def test_duplicate_ids_cannot_turn_a_four_player_match_into_a_duel(self):
+        game = recording(range(4), [0])
+        for snake in game["frames"][0]["Snakes"][2:]:
+            snake["ID"] = "1"
+        with self.assertRaises(ValueError):
+            arena_history.outcomes(game)
+
     def test_skip_duel_when_both_rivals_die(self):
         game = recording(range(4), [0, 1, 2], [0])
         self.assertEqual(arena_history.outcomes(game), ({3: True, 2: True}, True))

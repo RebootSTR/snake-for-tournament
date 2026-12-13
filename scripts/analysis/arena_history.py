@@ -31,8 +31,8 @@ def outcomes(game):
     first = game["frames"][0]["Snakes"]
     own = [s["ID"] for s in first if s["Name"] in OUR_NAMES]
     alive = {s["ID"] for s in first}
-    if len(own) != 1 or len(alive) != 4:
-        raise ValueError(f"{game['id']} — ожидаются наша змейка и три соперника")
+    if len(own) != 1 or len(first) not in (2, 4) or len(alive) != len(first):
+        raise ValueError(f"{game['id']} — ожидаются наша змейка и один или три соперника")
     result = {}
     for turn, frame in enumerate(game["frames"]):
         current = {s["ID"] for s in frame["Snakes"] if s["Death"] is None}

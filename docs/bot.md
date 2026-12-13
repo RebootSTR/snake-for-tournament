@@ -102,7 +102,7 @@ cargo test                     # тесты
 cargo clippy --all-targets     # линтер
 cargo run --release            # сервер на :8000
 PORT=8001 SNAKE_STRATEGIES=eat,survive RUST_LOG=debug cargo run --release   # только выбранные стратегии, лог каждого хода
-SNAKE_SET="eat.length_lead=3; forecast.heads=true" cargo run --release      # переопределить настройки
+SNAKE_SET="eat.length_lead=1; forecast.heads=true" cargo run --release      # переопределить настройки
 A_SET="hunt.min_health=50" scripts/team.sh 1500   # эксперимент: змейки A с изменённой настройкой против B как в файле
 cargo run --release --bin predict -- games/arena/*.jsonl   # как прогноз угадывает настоящих соперников
 cargo run --release --bin autopsy -- games/arena/*.jsonl   # почему погибала наша змейка
@@ -158,8 +158,8 @@ A_FORECAST=heads,food B_FORECAST=off scripts/team.sh 1500   # польза пр�
 **Как экспериментировать.** Сравнить обычную конфигурацию и одно изменение на Arena. Для локального разбора можно воспроизвести оба варианта в [спарринге](sparring.md).
 
 ```sh
-MODE=team A_SET="eat.length_lead=3" scripts/sparring.sh 1500
-MODE=duel A_SET="eat.length_lead=3" scripts/sparring.sh 1000
+MODE=team A_SET="eat.length_lead=1" scripts/sparring.sh 1500
+MODE=duel A_SET="eat.length_lead=1" scripts/sparring.sh 1000
 ```
 
 Если польза подтверждена на Arena, перенести изменение в `settings.toml` и записать замер в README стратегии.
@@ -173,7 +173,7 @@ MODE=duel A_SET="eat.length_lead=3" scripts/sparring.sh 1000
 | `SNAKE_SETTINGS` | Другой файл настроек вместо `settings.toml` |
 | `SNAKE_APPEARANCE_FILE` | Путь к файлу внешнего вида вместо `appearance.local.toml` при локальном хранении |
 | `DATABASE_URL` | Строка подключения PostgreSQL для внешнего вида. Используется на Replit |
-| `SNAKE_SET` | Переопределить отдельные настройки: `"eat.length_lead=3; forecast.heads=true"` |
+| `SNAKE_SET` | Переопределить отдельные настройки: `"eat.length_lead=1; forecast.heads=true"` |
 | `SNAKE_STRATEGIES` | Коротко для `strategies.enabled`: список через запятую. Пусто — как в файле |
 | `SNAKE_TEAM` | Коротко для `team.names`: имена через запятую. Пустая строка — напарников нет |
 | `SNAKE_FORECAST` | Коротко для `forecast.food` и `forecast.heads`: `food`, `heads` через запятую или `off`. Пусто — как в файле |

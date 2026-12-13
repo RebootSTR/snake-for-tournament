@@ -1,0 +1,10 @@
+# Профиль для PUT /admin/settings на публикации 83a70f3.
+# У группы сохраняется прежняя глубина. Память моделей меняется во всех этапах.
+[rollout_by_opponents.one]
+depth = 10
+
+[eat]
+duel_lead_limit = 3
+
+[predict]
+forget = 0.6667

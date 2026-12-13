@@ -8,7 +8,7 @@
 #   A_FORECAST, B_FORECAST     — где змейка опирается на прогноз (SNAKE_FORECAST): heads, food,
 #                                off; пусто — как в settings.toml
 #   A_SET, B_SET               — переопределить настройки (SNAKE_SET), например
-#                                A_SET="eat.length_lead=3; hunt.min_health=50"
+#                                A_SET="eat.length_lead=1; hunt.min_health=50"
 #   A_SETTINGS, B_SETTINGS     — другой файл настроек вместо settings.toml (SNAKE_SETTINGS)
 #   BIN_A, BIN_B               — бинарник змейки (по умолчанию свежая сборка). Для сравнения
 #                                с прошлой версией: BIN_B=baselines/<имя> scripts/duel.sh 200

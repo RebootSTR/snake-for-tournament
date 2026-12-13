@@ -1,0 +1,8 @@
+[safety]
+duel_depth = 12
+
+[control]
+duel_intercept_weight = 1.0
+duel_parallel_weight = 0.5
+duel_intercept_range = 6
+duel_intercept_rows = 2

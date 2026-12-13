@@ -232,6 +232,42 @@ mod tests {
     use Direction::*;
 
     #[test]
+    fn leave_the_wall_before_tensor_terror_zero_cuts_off_the_exit() {
+        // 82e2b63b, ход 46. Вверх проходим семь шагов, но соперник
+        // занимает соседний ряд и сопровождает нас до угла.
+        #[rustfmt::skip]
+        let gs = state(
+            11, 11,
+            snake("me", &[(10,2),(10,1),(10,0),(9,0),(9,1),(8,1)], 98),
+            vec![snake("op", &[(7,3),(7,4),(7,5),(7,6),(7,7),(6,7),(5,7),(4,7)], 96)],
+            &[(2,10),(3,7)],
+        );
+        let mut ctx = Context::new(&gs, Instant::now());
+        ctx.deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(safer_move(&ctx, Up, 7), None);
+        assert_eq!(safer_move(&ctx, Up, 12), Some(Left));
+        assert_eq!(safer_move(&ctx, Left, 12), None);
+    }
+
+    #[test]
+    fn take_the_vacating_tail_when_both_rollouts_predict_a_loss() {
+        // 3a2a71e8, ход 179. Две линии заканчиваются гибелью на шаге 10,
+        // но после шага вправо можно сменить план и пережить 12 ходов.
+        #[rustfmt::skip]
+        let gs = state(11, 11, snake("me", &[
+            (9,8),(9,7),(9,6),(9,5),(9,4),(9,3),(9,2),
+            (10,2),(10,3),(10,4),(10,5),(10,6),(10,7),(10,8)
+        ],96), vec![snake("op", &[
+            (6,1),(5,1),(5,2),(5,3),(5,4),(6,4),(6,5),(7,5),(7,6),(7,7),
+            (7,8),(7,9),(7,10),(8,10),(8,9),(8,8),(8,7),(8,6),(8,5)
+        ],86)], &[(3,8),(3,6),(6,2)]);
+        let mut ctx = Context::new(&gs, Instant::now());
+        ctx.deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(safer_move(&ctx, Up, 12), Some(Right));
+        assert_eq!(safer_move(&ctx, Right, 12), None);
+    }
+
+    #[test]
     fn finish_the_pin_instead_of_giving_knotwind_an_exit() {
         // 83bd64a6, ход 262. Вниз можно выжить, но только влево можно выиграть за 9.
         #[rustfmt::skip]

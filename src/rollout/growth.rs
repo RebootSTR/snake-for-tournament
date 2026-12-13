@@ -64,6 +64,46 @@ mod tests {
     use crate::testkit::{snake, state};
     use std::time::Instant;
 
+    #[test]
+    fn keep_the_center_instead_of_turning_for_food_against_andeo() {
+        use crate::geometry::Direction::{Right, Up};
+        use crate::predict::{self, Predictor};
+        use crate::rollout::{self, Inputs};
+        use crate::{sim, strategy};
+
+        // Arena 5697b266, ход 142. Лидер прогноза для Andeo в обоих кадрах — eat.
+        #[rustfmt::skip]
+        let mut game = state(11, 11, snake("me", &[
+            (2,4),(2,3),(2,2),(3,2),(3,1),(3,0),(4,0),(5,0),
+            (6,0),(6,1),(6,2),(5,2),(5,1),(4,1),(4,2),(4,3),
+        ],76), vec![snake("Andeo", &[
+            (4,4),(5,4),(5,5),(6,5),(7,5),(7,4),(8,4),
+            (8,5),(9,5),(10,5),(10,4),(10,3),(9,3),
+        ],91)], &[(0,5),(0,0)]);
+        game.turn = 142;
+        let settings: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        let models: Vec<_> = predict::library()
+            .into_iter()
+            .filter(|model| model.name == "eat")
+            .collect();
+        let inputs = Inputs {
+            strategies: &strategy::registry(),
+            models: &models,
+            predictor: &Predictor::default(),
+            team: &Team::default(),
+        };
+        for turn in [142, 143] {
+            let ctx = Context::build(&game, Instant::now(), inputs.team, None, &settings);
+            assert_eq!(rollout::decide_move(&ctx, &inputs).dir, Right, "{turn}");
+            if turn == 142 {
+                // В записи обе змейки пошли вверх. Проверяем и точку поворота на 143-м.
+                assert!(sim::step(&mut game.board, &[Up, Up]).is_empty());
+                game.you = game.board.snakes[0].clone();
+                game.turn += 1;
+            }
+        }
+    }
+
     fn growth(cfg: &Settings, lead: usize, hp: i32, area: f64, enemy_ate: bool) -> (f64, f64) {
         let gs = state(
             11,

@@ -1,8 +1,9 @@
 //! Цена первого хода при худшем ответе. Длинная змейка удерживает прижим,
 //! короткая старается закрыть доступ к еде, не рискуя встречей голов.
 
-use crate::api::Board;
+use crate::api::{Board, Coord};
 use crate::context::{Context, MoveInfo};
+use crate::geometry::Direction;
 use crate::grid::{self, Grid};
 use crate::tactics;
 
@@ -11,6 +12,8 @@ use super::{Outcome, group};
 #[derive(Clone, Copy)]
 enum Goal {
     Press,
+    Intercept,
+    Contain,
     Supply,
 }
 
@@ -24,18 +27,79 @@ fn goal(ctx: &Context) -> Option<(Goal, f64)> {
         [_, _] => (Goal::Supply, weights.trio_setup),
         _ => return None,
     };
-    if active.1 == 0.0 || !ctx.allies.is_empty() || ctx.time_left().is_zero() {
-        return None;
+    (active.1 > 0.0 && ready(ctx, active.0)).then_some(active)
+}
+
+fn ready(ctx: &Context, goal: Goal) -> bool {
+    if !ctx.allies.is_empty() || ctx.time_left().is_zero() {
+        return false;
     }
     let hungry = ctx.nearest_food_distance().is_some_and(|d| {
         ctx.me.health <= i32::from(d).saturating_add(ctx.settings.eat.health_margin)
     });
-    let reserve = match active.0 {
-        Goal::Press => ctx.settings.squeeze.min_territory_ratio,
+    let reserve = match goal {
+        Goal::Press | Goal::Intercept | Goal::Contain => ctx.settings.squeeze.min_territory_ratio,
         Goal::Supply => 1.0,
     };
-    (!hungry && ctx.tactics.territory(ctx.me) as f64 >= ctx.me.length as f64 * reserve)
-        .then_some(active)
+    !hungry && ctx.tactics.territory(ctx.me) as f64 >= ctx.me.length as f64 * reserve
+}
+
+/// Соперник может свернуть. Его прямой ход задаёт только цель перехвата,
+/// а свой выход и сохранение перевеса при атаке проверяем при каждом ответе.
+pub(super) fn intercept(ctx: &Context) -> Option<[f64; 4]> {
+    let c = &ctx.settings.control;
+    let [op] = ctx.opponents.as_slice() else {
+        return None;
+    };
+    let (goal, approach, parallel) = match ctx.me.length.cmp(&op.length) {
+        std::cmp::Ordering::Greater => (
+            Goal::Intercept,
+            c.duel_intercept_weight,
+            c.duel_parallel_weight,
+        ),
+        std::cmp::Ordering::Less => (Goal::Contain, c.duel_contain_weight, 0.0),
+        std::cmp::Ordering::Equal => return None,
+    };
+    if approach + parallel == 0.0
+        || ctx.me.health <= ctx.settings.eat.health_margin
+        || ctx.me.head.manhattan(op.head) > c.duel_intercept_range
+        || !ready(ctx, goal)
+    {
+        return None;
+    }
+
+    // У сложенной на старте змейки нет известного направления.
+    let neck = op.body.get(1)?;
+    let forward = Direction::ALL
+        .into_iter()
+        .find(|&d| neck.step(d) == op.head)?;
+    let target = op.head.step(forward);
+    if !ctx.grid.passable_at(target, 1) {
+        return None;
+    }
+    let board = &ctx.state.board;
+    let vertical = matches!(forward, Direction::Up | Direction::Down);
+    let cross = |p: Coord| if vertical { p.x } else { p.y };
+    let end = if vertical { board.width } else { board.height } - 1;
+    let low = cross(op.head) <= end - cross(op.head);
+    let inset = |p: Coord| if low { cross(p) } else { end - cross(p) };
+    if inset(op.head) >= c.duel_intercept_rows {
+        return None;
+    }
+
+    let mut scores = [0.0; 4];
+    for m in ctx.good_moves() {
+        if inset(m.target) <= inset(op.head)
+            || m.target.manhattan(target) >= ctx.me.head.manhattan(target)
+        {
+            continue;
+        }
+        let weight = approach + if m.dir == forward { parallel } else { 0.0 };
+        if weight > 0.0 {
+            scores[m.dir as usize] = weight * worst_reply(ctx, goal, m)?;
+        }
+    }
+    (!ctx.time_left().is_zero() && scores.iter().any(|&v| v > 0.0)).then_some(scores)
 }
 
 /// Учитываем только предложенные живые линии. Если проверка прервана,
@@ -97,11 +161,17 @@ fn value(ctx: &Context, goal: Goal, ate: bool, board: &Board) -> f64 {
     if claims.count[me] < us.length || !tactics::has_exit(board, &us.id) {
         return 0.0;
     }
-    if matches!(goal, Goal::Press) {
+    if matches!(goal, Goal::Press | Goal::Intercept | Goal::Contain) {
         let other = &board.snakes[1 - me];
         let ratio = ctx.settings.squeeze.min_territory_ratio;
-        if us.length <= other.length || (claims.count[me] as f64) < us.length as f64 * ratio {
+        if (claims.count[me] as f64) < us.length as f64 * ratio
+            || (!matches!(goal, Goal::Contain) && us.length <= other.length)
+        {
             return 0.0;
+        }
+        // Перехват начинается до того, как у жертвы кончился простор.
+        if !matches!(goal, Goal::Press) {
+            return 1.0;
         }
         let reserve = other.length as f64 * ratio;
         return (1.0 - claims.count[1 - me] as f64 / reserve).max(0.0);
@@ -145,6 +215,175 @@ mod tests {
     use crate::team::Team;
     use crate::testkit::{snake, state};
     use std::time::Instant;
+
+    fn attack() -> Settings {
+        toml::from_str(include_str!("../../scripts/duel-intercept.toml")).unwrap()
+    }
+
+    fn intercept_scores(gs: &GameState, settings: &Settings) -> Option<[f64; 4]> {
+        let team = Team::default();
+        let ctx = Context::build(gs, Instant::now(), &team, None, settings);
+        intercept(&ctx)
+    }
+
+    #[test]
+    fn intercept_follows_the_inner_lane_even_if_no_strategy_offers_it() {
+        // 963a416c, ход 197 со стороны Tensor Terror Zero. Прямо уходит
+        // соперник на y=10. Вправо можно сохранить темп на y=7.
+        #[rustfmt::skip]
+        let gs = state(11, 11, snake("me", &[
+            (6,7),(5,7),(4,7),(3,7),(2,7),(2,6),(3,6),(4,6),(4,5),
+            (5,5),(6,5),(7,5),(8,5),(9,5),(10,5),(10,4),(9,4)
+        ],64), vec![snake("op", &[
+            (7,10),(6,10),(5,10),(4,10),(3,10),(3,9),(4,9),(4,8),
+            (5,8),(5,9),(6,9),(7,9),(8,9),(9,9)
+        ],84)], &[(0,0),(4,3),(6,8),(10,8)]);
+        let mut cfg = attack();
+        let scores = intercept_scores(&gs, &cfg).unwrap();
+        assert_eq!(scores[Right as usize], 1.5);
+        assert_eq!(scores[Up as usize], 1.0);
+        assert_eq!(scores[Down as usize], 0.0);
+        cfg.control.duel_intercept_weight = 0.0;
+        assert_eq!(intercept_scores(&gs, &cfg).unwrap()[Up as usize], 0.0);
+        let team = Team::default();
+        let inputs = Inputs {
+            strategies: &strategy::registry(),
+            models: &predict::library(),
+            predictor: &Predictor::default(),
+            team: &team,
+        };
+        let choices = |settings: &Settings| {
+            let mut ctx = Context::build(&gs, Instant::now(), &team, None, settings);
+            ctx.deadline = Instant::now() + std::time::Duration::from_secs(5);
+            rollout::decide(&ctx, &inputs).1
+        };
+        assert!(
+            choices(&Settings::default())
+                .iter()
+                .all(|o| o.first != Right)
+        );
+        assert!(
+            choices(&cfg)
+                .iter()
+                .any(|o| o.first == Right && o.strategy == "usual")
+        );
+    }
+
+    #[test]
+    fn intercept_requires_a_free_projection_and_a_length_advantage_after_every_reply() {
+        // 82e2b63b, ход 46 на правом краю со стороны атакующего.
+        let gs = state(
+            11,
+            11,
+            snake(
+                "me",
+                &[
+                    (7, 3),
+                    (7, 4),
+                    (7, 5),
+                    (7, 6),
+                    (7, 7),
+                    (6, 7),
+                    (5, 7),
+                    (4, 7),
+                ],
+                96,
+            ),
+            vec![snake(
+                "op",
+                &[(10, 2), (10, 1), (10, 0), (9, 0), (9, 1), (8, 1)],
+                98,
+            )],
+            &[(2, 10), (3, 7)],
+        );
+        assert!(intercept_scores(&gs, &Settings::default()).is_none());
+        let cfg = attack();
+        let s = intercept_scores(&gs, &cfg).unwrap();
+        assert_eq!(s[Right as usize], 1.0);
+        assert_eq!(s[Down as usize], 0.0);
+        let mut blocked = gs.clone();
+        blocked.board.snakes[1] = snake("op", &[(10, 10), (10, 9), (10, 8)], 90);
+        blocked.you = snake("me", &[(8, 9), (8, 8), (8, 7), (8, 6)], 90);
+        blocked.board.snakes[0] = blocked.you.clone();
+        assert!(intercept_scores(&blocked, &cfg).is_none());
+        let mut closer = gs.clone();
+        closer.you.body.pop();
+        closer.you.length -= 1;
+        closer.board.snakes[0] = closer.you.clone();
+        assert!(intercept_scores(&closer, &cfg).is_some());
+        // Еда сбоку от головы позволяет уравнять длины, если жертва
+        // не пойдёт прямо. Нельзя оценивать только ожидаемый ответ.
+        closer.board.food.push(Coord::new(9, 2));
+        assert!(intercept_scores(&closer, &cfg).is_none());
+    }
+
+    #[test]
+    fn shorter_snake_can_hold_the_inside_but_must_avoid_a_head_on_collision() {
+        // e4f01107, ход 29. При отставании в две клетки оба варианта
+        // сокращают дистанцию. Бонуса за прямой ход у короткой змейки нет.
+        let mut gs = state(
+            11,
+            11,
+            snake("me", &[(3, 4), (4, 4), (5, 4), (6, 4), (6, 3)], 79),
+            vec![snake(
+                "op",
+                &[(2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (6, 0), (5, 0)],
+                89,
+            )],
+            &[(4, 5), (6, 6)],
+        );
+        assert!(intercept_scores(&gs, &attack()).is_none());
+        let mut cfg: Settings =
+            toml::from_str(include_str!("../../scripts/duel-contain.toml")).unwrap();
+        cfg.control.duel_parallel_weight = 5.0;
+        let s = intercept_scores(&gs, &cfg).unwrap();
+        assert_eq!(s[Left as usize], 1.0);
+        assert_eq!(s[Down as usize], 1.0);
+        assert_eq!(s[Up as usize], 0.0);
+
+        gs.you = snake("me", &[(2, 3), (3, 3), (4, 3), (5, 3), (6, 3)], 79);
+        gs.board.snakes[0] = gs.you.clone();
+        let s = intercept_scores(&gs, &cfg).unwrap();
+        assert_eq!(s[Left as usize], 1.0);
+        assert_eq!(s[Down as usize], 0.0);
+        gs.board.snakes[1] = snake("op", &[(2, 1), (3, 1), (4, 1), (5, 1), (6, 1)], 89);
+        assert!(intercept_scores(&gs, &cfg).is_none());
+    }
+
+    #[test]
+    fn intercept_respects_edge_distance_room_health_and_stage() {
+        let mut gs = state(
+            11,
+            11,
+            snake("me", &[(5, 4), (4, 4), (3, 4), (2, 4)], 90),
+            vec![snake("op", &[(6, 1), (5, 1), (4, 1)], 90)],
+            &[(9, 9)],
+        );
+        let mut cfg = attack();
+        assert!(intercept_scores(&gs, &cfg).is_some());
+        cfg.control.duel_intercept_rows = 1;
+        assert!(intercept_scores(&gs, &cfg).is_none());
+        cfg.control.duel_intercept_rows = 2;
+        cfg.control.duel_intercept_range = 3;
+        assert!(intercept_scores(&gs, &cfg).is_none());
+        cfg.control.duel_intercept_range = 4;
+        cfg.squeeze.min_territory_ratio = 40.0;
+        assert!(intercept_scores(&gs, &cfg).is_none());
+        cfg = attack();
+        gs.you.health = cfg.eat.health_margin + 1;
+        gs.board.snakes[0].health = gs.you.health;
+        assert!(intercept_scores(&gs, &cfg).is_none());
+        gs.you.health = 90;
+        gs.board.snakes[0].health = 90;
+        let team = Team::default();
+        let mut ctx = Context::build(&gs, Instant::now(), &team, None, &cfg);
+        ctx.deadline = Instant::now();
+        assert!(intercept(&ctx).is_none());
+        gs.board
+            .snakes
+            .push(snake("third", &[(8, 8), (7, 8), (6, 8)], 90));
+        assert!(intercept_scores(&gs, &cfg).is_none());
+    }
 
     #[rustfmt::skip]
     fn smartsnake() -> GameState {

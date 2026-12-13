@@ -154,9 +154,15 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
     // Дадим шанс и другим безопасным выходам до проверки ответного прижима.
     let defend = defending(ctx);
     let access = access::bonuses(ctx);
+    let intercept = control::intercept(ctx);
+    let all_exits = defend || access.is_some();
     let original_count = outcomes.len();
-    if (defend || access.is_some()) && outcomes.len() == order.len() {
+    if (all_exits || intercept.is_some()) && outcomes.len() == order.len() {
         for m in ctx.good_moves() {
+            // При перехвате добавляем только проверенный ход изнутри поля.
+            if !all_exits && !intercept.is_some_and(|s| s[m.dir as usize] > 0.0) {
+                continue;
+            }
             if outcomes.iter().any(|o| o.first == m.dir) {
                 continue;
             }
@@ -180,15 +186,16 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
     let control = [
         control::bonuses(ctx, &outcomes),
         access,
+        intercept,
         position::bonuses(ctx, &outcomes),
     ]
     .into_iter()
     .flatten()
     .reduce(|a, b| std::array::from_fn(|i| a[i] + b[i]));
+    let check_extra = all_exits || outcomes.len() > original_count;
     let mut checked_pressure = false;
     if best_outcome(&outcomes).is_some_and(|best| {
-        defend
-            || access.is_some()
+        check_extra
             || outcomes.iter().any(|o| o.first != best.first)
                 && (control.is_some_and(|bonus| {
                     outcomes.iter().any(|o| {
@@ -237,7 +244,7 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
         }
     }
 
-    if (defend || access.is_some()) && !checked_pressure {
+    if check_extra && !checked_pressure {
         outcomes.truncate(original_count);
     }
 
@@ -803,6 +810,51 @@ mod tests {
             models,
             predictor,
             team,
+        }
+    }
+
+    #[test]
+    fn tail_exit_against_sentinel_depends_on_the_previous_meal() {
+        use Direction::{Down, Left, Right, Up};
+
+        // Arena 51ffebc7, ход 166. Еда на (10,3) задерживает хвост на (9,3).
+        #[rustfmt::skip]
+        let start = state(11, 11, snake("me", &[
+            (10,2),(10,1),(10,0),(9,0),(8,0),(8,1),(9,1),(9,2),(9,3),(9,4),
+        ],71), vec![
+            snake("LostNeurons", &[
+                (2,0),(3,0),(4,0),(5,0),(6,0),(6,1),(6,2),(7,2),
+                (7,3),(7,4),(7,5),(7,6),(7,7),(6,7),(6,6),
+            ],97),
+            snake("Sentinel", &[
+                (9,5),(9,6),(9,7),(9,8),(9,9),(8,9),(7,9),(7,10),(6,10),(5,10),(4,10),
+                (3,10),(3,9),(3,8),(2,8),(1,8),(0,8),(0,7),(0,6),(0,5),(0,4),
+            ],93),
+            snake("RootCode", &[(4,4),(4,3),(4,2),(3,2),(3,3),(2,3),(1,3),(0,3)],99),
+        ], &[(5,9)]);
+        let settings: Settings = toml::from_str(include_str!("../settings.toml")).unwrap();
+        let inputs = Inputs {
+            strategies: &strategy::registry(),
+            models: &library(),
+            predictor: &Predictor::default(),
+            team: &Team::default(),
+        };
+        for (ate, expected) in [(true, Up), (false, Left)] {
+            let mut gs = start.clone();
+            if ate {
+                gs.board.food.push(Coord::new(10, 3));
+            }
+            assert!(sim::step(&mut gs.board, &[Up, Left, Right, Left]).is_empty());
+            gs.you = gs.board.snakes[0].clone();
+            gs.turn = 167;
+            let ctx = Context::build(&gs, Instant::now(), inputs.team, None, &settings);
+            assert_eq!(ctx.move_info(Left).legal, !ate);
+            assert_eq!(decide_move(&ctx, &inputs).dir, expected);
+            let deaths = sim::step(&mut gs.board, &[Left, Up, Down, Left]);
+            assert_eq!(
+                deaths.iter().find(|e| e.id == gs.you.id).map(|e| e.cause),
+                ate.then_some(sim::Cause::SelfCollision)
+            );
         }
     }
 

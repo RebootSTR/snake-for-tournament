@@ -110,7 +110,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn duel_position_profile_is_atomic_and_resettable() {
+    async fn duel_control_profiles_are_atomic_and_resettable() {
         use axum::body::Body;
         use tower::ServiceExt;
 
@@ -148,6 +148,13 @@ mod tests {
             "control.duel_food_horizon=0",
             "control.duel_hold_depth=6",
             "control.duel_hold_budget_ms=0",
+            "control.duel_intercept_weight=-1",
+            "control.duel_parallel_weight=nan",
+            "control.duel_contain_weight=-1",
+            "control.duel_intercept_rows=0",
+            "control.duel_intercept_rows=6",
+            "control.duel_intercept_range=0",
+            "control.duel_intercept_range=21",
         ] {
             assert_eq!(
                 send("PUT", invalid).await.unwrap().status(),
@@ -169,9 +176,105 @@ mod tests {
         );
         assert_eq!(c.duel_food_weight, 1.5);
         assert!(!c.duel_fixed_cap);
+        let profile = include_str!("../../scripts/duel-intercept.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        let attack = app.game("intercept".to_owned());
+        let c = &attack.config.settings.control;
+        assert_eq!(
+            (c.duel_intercept_weight, c.duel_parallel_weight),
+            (1.0, 0.5)
+        );
+        assert_eq!((c.duel_intercept_range, c.duel_intercept_rows), (6, 2));
+        assert_eq!(c.duel_food_weight, base.control.duel_food_weight);
+        let changed = "[control]\nduel_intercept_range=4\nduel_intercept_rows=1";
+        assert_eq!(send("PUT", changed).await.unwrap().status(), StatusCode::OK);
+        let current = app.current();
+        let c = &current.settings.control;
+        assert_eq!((c.duel_intercept_range, c.duel_intercept_rows), (4, 1));
+        assert_eq!(
+            (c.duel_intercept_weight, c.duel_parallel_weight),
+            (0.0, 0.0)
+        );
+        let profile = include_str!("../../scripts/duel-contain.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(app.current().settings.control.duel_contain_weight, 1.0);
+        let profile = include_str!("../../scripts/duel-guard.toml");
+        assert_eq!(send("PUT", profile).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(app.current().settings.safety.duel_depth, 12);
+        assert_eq!(app.current().settings.control, base.control);
+        assert_eq!(
+            app.game("intercept".to_owned()).config.settings,
+            attack.config.settings
+        );
         assert_eq!(send("DELETE", "").await.unwrap().status(), StatusCode::OK);
         assert_eq!(app.current().settings, base);
         assert_eq!(app.game("after".to_owned()).config.settings, *cfg);
+    }
+
+    #[test]
+    fn combined_duel_profiles_match_their_individual_settings() {
+        let base: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        let singles = [
+            include_str!("../../scripts/duel-guard.toml"),
+            include_str!("../../scripts/duel-intercept.toml"),
+            include_str!("../../scripts/duel-contain.toml"),
+        ];
+        let combinations: [(&str, &[usize]); 4] = [
+            (
+                include_str!("../../scripts/duel-guard-intercept.toml"),
+                &[0, 1],
+            ),
+            (
+                include_str!("../../scripts/duel-guard-contain.toml"),
+                &[0, 2],
+            ),
+            (
+                include_str!("../../scripts/duel-intercept-contain.toml"),
+                &[1, 2],
+            ),
+            (
+                include_str!("../../scripts/duel-guard-intercept-contain.toml"),
+                &[0, 1, 2],
+            ),
+        ];
+        for (profile, parts) in combinations {
+            let mut expected = base.clone();
+            for &i in parts {
+                expected = apply_revision(&expected, singles[i]).unwrap();
+            }
+            assert!(apply_revision(&base, profile).unwrap() == expected);
+        }
+    }
+
+    #[test]
+    fn shorter_prediction_memory_is_independent_of_duel_depth() {
+        let base: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        let profile = include_str!("../../scripts/duel-memory3.toml");
+        let short = apply_revision(&base, profile).unwrap();
+        assert_eq!(short.predict.forget, 0.6667);
+        assert_eq!(short.eat.duel_lead_limit, 3);
+        assert_eq!(
+            short.predict.calibration_forget,
+            base.predict.calibration_forget
+        );
+        assert_eq!(short.rollout_for(1).depth, 10);
+        assert_eq!(short.rollout_for(2).depth, 5);
+        let previous = apply_revision(
+            &base,
+            "rollout_by_opponents.one.depth=5\neat.duel_lead_limit=6\npredict.forget=0.9",
+        )
+        .unwrap();
+        assert_eq!(previous.rollout_for(1), previous.rollout);
+        assert_eq!(previous.eat.duel_lead_limit, 6);
+        assert_eq!(previous.predict.forget, 0.9);
+        for invalid in [
+            "rollout_by_opponents.one.depth=21",
+            "eat.duel_lead_limit=2",
+            "predict.forget=-0.1",
+            "predict.forget=1.1",
+        ] {
+            assert!(apply_revision(&base, invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

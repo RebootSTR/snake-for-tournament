@@ -1,0 +1,5 @@
+# Только при отставании в длине. Без поощрения встреч голов.
+[control]
+duel_contain_weight = 1.0
+duel_intercept_range = 6
+duel_intercept_rows = 2

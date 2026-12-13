@@ -1276,6 +1276,9 @@ mod tests {
         let team = Team::default();
         let inputs = inputs(&strategies, &models, &predictor, &team);
         let mut cfg: Settings = toml::from_str(include_str!("../settings.toml")).unwrap();
+        // В этой партии проверяем именно прогноз eat до и после ответного прижима.
+        cfg.predict.duel_model_depth = 0;
+        cfg.control.duel_check_head_win = false;
         cfg.control.duel_space_weight = 24.0;
         cfg.control.duel_food_weight = 4.0;
         cfg.control.duel_hold_depth = 1;

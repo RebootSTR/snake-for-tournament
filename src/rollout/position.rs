@@ -247,6 +247,7 @@ mod tests {
         let profile: Settings =
             toml::from_str(include_str!("../../scripts/duel-reserve.toml")).unwrap();
         cfg.control = profile.control;
+        cfg.predict.duel_model_depth = 0; // В этом повторе соперник всегда играет по модели eat.
         cfg.control.duel_hold_budget_ms = 500;
         cfg.safety.duel_depth = profile.safety.duel_depth;
         let models: Vec<_> = predict::library()

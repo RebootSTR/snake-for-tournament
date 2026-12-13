@@ -952,15 +952,23 @@ mod tests {
     }
 
     #[test]
-    fn repo_baseline_combines_setup_and_lead_and_allows_overrides() {
+    fn repo_baseline_combines_setup_lead_and_duel_prediction() {
         let baseline = from_sources(Some(REPO_FILE), &no_env).unwrap();
         assert_eq!(
             baseline.control,
             ControlSettings {
                 trio_setup: 4.0,
+                duel_check_head_win: true,
+                duel_space_weight: 24.0,
+                duel_food_weight: 4.0,
+                duel_hold_depth: 1,
                 ..Default::default()
             }
         );
+        assert_eq!(baseline.predict.duel_model_depth, 10);
+        assert_eq!(baseline.safety.duel_depth, 12);
+        assert_eq!(baseline.safety.duel_win_depth, 0);
+        assert!(!baseline.forecast.duel_food_routes);
         assert_eq!(baseline.eat.duel_lead_limit, 3);
         assert_eq!(baseline.rollout_for(1).depth, 10);
         assert_eq!(baseline.rollout.depth, 5);

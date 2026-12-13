@@ -109,6 +109,18 @@ fn merge(base: &mut Table, revision: Table) {
 mod tests {
     use super::*;
 
+    // У af4b2aa веса моделей уже есть, но прогноз и оценка позиции выключены.
+    fn before_duel_predict() -> Settings {
+        let mut cfg: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        cfg.safety.duel_depth = 0;
+        cfg.control.duel_check_head_win = false;
+        cfg.control.duel_space_weight = 0.0;
+        cfg.control.duel_food_weight = 0.0;
+        cfg.control.duel_hold_depth = 5;
+        cfg.predict.duel_model_depth = 0;
+        cfg
+    }
+
     #[tokio::test]
     async fn duel_control_profiles_are_atomic_and_resettable() {
         use axum::body::Body;
@@ -117,7 +129,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store =
             crate::appearance::AppearanceStore::load_file(dir.path().join("look.toml")).await;
-        let base: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        let base = before_duel_predict();
         let app = AppState::with_appearance(base.clone(), store).unwrap();
         let token = "a".repeat(64);
         let admin = router(app.clone(), &token).unwrap();
@@ -311,6 +323,22 @@ mod tests {
         assert_eq!(send("DELETE", "").await.unwrap().status(), StatusCode::OK);
         assert_eq!(app.current().settings, base);
         assert_eq!(app.game("after".to_owned()).config.settings, *cfg);
+    }
+
+    #[test]
+    fn duel_win_profile_changes_only_win_depth_from_the_published_predict_profile() {
+        let startup: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        let previous = before_duel_predict();
+
+        let predict = include_str!("../../scripts/duel-predict.toml");
+        let win = include_str!("../../scripts/duel-predict-win.toml");
+        let mut expected = startup.clone();
+        expected.safety.duel_win_depth = 12;
+        assert_eq!(expected.safety.duel_win_budget_ms, 10);
+        for base in [&previous, &startup] {
+            assert!(apply_revision(base, predict).unwrap() == startup);
+            assert!(apply_revision(base, win).unwrap() == expected);
+        }
     }
 
     #[test]

@@ -1,0 +1,7 @@
+# Сравнить цепочки еды на обеих сторонах поля.
+[control]
+duel_chain_weight = 16.0
+duel_chain_capture = 4.0
+duel_chain_horizon = 8
+duel_chain_limit = 4
+duel_chain_budget_ms = 3

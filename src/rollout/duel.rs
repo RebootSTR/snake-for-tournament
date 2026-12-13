@@ -52,7 +52,11 @@ pub(super) fn tail_escape(ctx: &Context, planned: Direction) -> Option<Direction
     for dir in alternatives {
         if dir != planned
             && ctx.good_moves().any(|m| m.dir == dir)
-            && search.safe_after(board, dir, depth.max(cfg.duel_depth))?
+            && search.safe_after(
+                board,
+                dir,
+                depth.max(cfg.duel_depth).max(cfg.duel_extend_depth),
+            )?
             && search.after(board, dir, depth, Goal::Growth)?
             && Instant::now() < search.deadline
         {
@@ -63,18 +67,52 @@ pub(super) fn tail_escape(ctx: &Context, planned: Direction) -> Option<Direction
 }
 
 pub(super) fn safer_move(ctx: &Context, planned: Direction, depth: u32) -> Option<Direction> {
+    protect(
+        ctx,
+        planned,
+        depth,
+        ctx.deadline,
+        ctx.settings.safety.duel_fallback_depth,
+    )
+}
+
+/// Дополнительный поиск может заменить уже защищённый ход только при наличии
+/// доказанного выхода на всю новую глубину. Более короткие линии здесь не нужны.
+pub(super) fn extend(ctx: &Context, planned: Direction) -> Option<Direction> {
+    let cfg = &ctx.settings.safety;
+    if cfg.duel_extend_depth <= cfg.duel_depth
+        || cfg.duel_depth == 0
+        || !ctx.is_duel()
+        || ctx.legal_moves().take(2).count() < 2
+    {
+        return None;
+    }
+    let budget = Duration::from_millis(cfg.duel_extend_budget_ms.into());
+    protect(
+        ctx,
+        planned,
+        cfg.duel_extend_depth,
+        ctx.deadline.min(Instant::now() + budget),
+        0,
+    )
+}
+
+fn protect(
+    ctx: &Context,
+    planned: Direction,
+    depth: u32,
+    deadline: Instant,
+    fallback: u32,
+) -> Option<Direction> {
     let board = &ctx.state.board;
-    if depth == 0 || board.snakes.len() != 2 || ctx.time_left().is_zero() {
+    if depth == 0 || board.snakes.len() != 2 || Instant::now() >= deadline {
         return None;
     }
     let me = board
         .snakes
         .iter()
         .position(|snake| snake.id == ctx.me.id)?;
-    let search = Search {
-        me,
-        deadline: ctx.deadline,
-    };
+    let search = Search { me, deadline };
     if search.safe_after(board, planned, depth)? {
         return None;
     }
@@ -83,13 +121,13 @@ pub(super) fn safer_move(ctx: &Context, planned: Direction, depth: u32) -> Optio
     alternatives.sort_unstable_by_key(|&d| Reverse(ctx.move_info(d).space));
     for dir in alternatives {
         if dir != planned && search.safe_after(board, dir, depth)? {
-            return (!ctx.time_left().is_zero()).then_some(dir);
+            return (Instant::now() < deadline).then_some(dir);
         }
     }
     // Если на полной глубине спасения нет, сравниваем доступные сроки.
     // Безопасный путь на N ходов безопасен и на меньшей глубине, поэтому
     // двоичным поиском находим максимальную достижимую глубину.
-    let mut low = ctx.settings.safety.duel_fallback_depth;
+    let mut low = fallback;
     if low == 0 || ctx.legal_moves().take(2).count() < 2 {
         return None;
     }
@@ -113,7 +151,7 @@ pub(super) fn safer_move(ctx: &Context, planned: Direction, depth: u32) -> Optio
             high = mid;
         }
     }
-    best.filter(|&dir| dir != planned && !ctx.time_left().is_zero())
+    best.filter(|&dir| dir != planned && Instant::now() < deadline)
 }
 
 /// Проверяем меньшие глубины первыми, чтобы не откладывать победу ещё на ход.
@@ -335,6 +373,52 @@ mod tests {
     use crate::team::Team;
     use crate::testkit::{snake, state};
     use Direction::*;
+
+    #[test]
+    fn extend_keeps_the_exit_above_assorti() {
+        // 48b46783, ход 18. После хода вниз Assorti идёт вдоль стены
+        // на ряд выше нас. Угла достигаем ровно за 12 ходов.
+        #[rustfmt::skip]
+        let gs = state(11,11,snake("me",&[(0,2),(1,2),(1,1),(2,1),(2,0),(3,0)],93),
+            vec![snake("Assorti",&[(2,4),(3,4),(4,4),(5,4)],84)], &[(1,0),(2,9)]);
+        let mut cfg = Settings::default();
+        cfg.safety.duel_depth = 12;
+        let team = Team::default();
+        let ctx = Context::build(&gs, Instant::now(), &team, None, &cfg);
+        assert_eq!(extend(&ctx, Down), None);
+        // Проверяем результат поиска без зависимости от скорости debug-сборки.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let search = Search { me: 0, deadline };
+        assert_eq!(search.safe_after(&gs.board, Down, 12), Some(true));
+        assert_eq!(search.safe_after(&gs.board, Down, 13), Some(false));
+        assert_eq!(protect(&ctx, Down, 13, deadline, 0), Some(Up));
+        assert_eq!(protect(&ctx, Down, 13, Instant::now(), 0), None);
+    }
+
+    #[test]
+    fn extend_rechecks_the_guarded_move_against_zmeika() {
+        // 95214a85, ход 198. Защита уже изменила направление на влево.
+        #[rustfmt::skip]
+        let mut gs = state(11,11,snake("me",&[
+            (5,1),(5,2),(5,3),(4,3),(4,2),(3,2),(2,2),(1,2),(0,2),(0,3),
+            (1,3),(2,3),(3,3),(3,4),(3,5)
+        ],91),vec![snake("Zmeika",&[
+            (7,5),(6,5),(5,5),(5,6),(4,6),(3,6),(2,6),(2,5),(1,5),(0,5),(0,6),
+            (1,6),(1,7),(2,7),(3,7),(3,8),(4,8),(5,8),(6,8),(7,8),(8,8),(8,8)
+        ],100)],&[(10,0),(2,1)]);
+        gs.board.snakes.swap(0, 1);
+        let mut cfg = Settings::default();
+        cfg.safety.duel_depth = 12;
+        cfg.safety.duel_extend_depth = 13;
+        cfg.safety.duel_extend_budget_ms = 100;
+        let team = Team::default();
+        let mut ctx = Context::build(&gs, Instant::now(), &team, None, &cfg);
+        assert_eq!(safer_move(&ctx, Down, 12), Some(Left));
+        assert_eq!(extend(&ctx, Left), Some(Right));
+        assert_eq!(extend(&ctx, Right), None);
+        ctx.deadline = Instant::now();
+        assert_eq!(extend(&ctx, Left), None);
+    }
 
     #[test]
     fn finish_a_pin_even_when_shorter_than_frostbite() {

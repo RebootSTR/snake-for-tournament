@@ -30,6 +30,7 @@ use crate::tactics;
 use crate::team::Team;
 
 mod access;
+mod chain;
 mod control;
 mod duel;
 mod group;
@@ -169,6 +170,7 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
     let access = access::bonuses(ctx);
     let intercept = control::intercept(ctx);
     let pin = control::pin(ctx);
+    let chain = chain::bonuses(ctx);
     let reserve = if outcomes.len() == order.len() && ctx.settings.control.duel_reserve_weight > 0.0
     {
         best_outcome(&outcomes).and_then(|best| position::reserve(ctx, best.first))
@@ -182,15 +184,11 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
             .any(|m| !outcomes.iter().any(|o| o.first == m.dir));
     let all_exits = expand || defend || access.is_some() || reserve.is_some();
     let original_count = outcomes.len();
-    if (all_exits || intercept.is_some() || pin.is_some()) && outcomes.len() == order.len() {
+    let extra = [intercept, pin, chain];
+    if (all_exits || extra.iter().any(Option::is_some)) && outcomes.len() == order.len() {
         for m in ctx.good_moves() {
-            // При перехвате и удержании добавляем только проверенные направления.
-            if !all_exits
-                && ![intercept, pin]
-                    .into_iter()
-                    .flatten()
-                    .any(|s| s[m.dir as usize] > 0.0)
-            {
+            // Добавляем только проверенные направления с положительной поправкой.
+            if !all_exits && !extra.into_iter().flatten().any(|s| s[m.dir as usize] > 0.0) {
                 continue;
             }
             if outcomes.iter().any(|o| o.first == m.dir) {
@@ -218,6 +216,7 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
         access,
         intercept,
         pin,
+        chain,
         reserve,
         position::bonuses(ctx, &outcomes),
     ]
@@ -312,19 +311,23 @@ fn choose(ctx: &Context, inputs: &Inputs, explain_guard: bool) -> (Decision, Vec
         _ => None,
     };
     let guarded = guard.unwrap_or(decision.dir);
-    let tail = duel::tail_escape(ctx, guarded);
+    let extended = duel::extend(ctx, guarded);
+    let protected = extended.unwrap_or(guarded);
+    let tail = duel::tail_escape(ctx, protected);
     let win = if ctx.is_duel() && safety.duel_win_depth > 0 {
-        duel::winning_move(ctx, tail.unwrap_or(guarded))
+        duel::winning_move(ctx, tail.unwrap_or(protected))
     } else {
         None
     };
-    if let Some(dir) = win.or(tail).or(guard) {
+    if let Some(dir) = win.or(tail).or(extended).or(guard) {
         decision = Decision {
             dir,
             strategy: if win.is_some() {
                 "duel_win"
             } else if tail.is_some() {
                 "duel_tail"
+            } else if extended.is_some() {
+                "duel_extend"
             } else if ctx.is_duel() {
                 "duel_guard"
             } else {

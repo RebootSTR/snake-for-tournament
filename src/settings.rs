@@ -219,6 +219,11 @@ pub struct ControlSettings {
     pub duel_space_weight: f64,
     pub duel_food_weight: f64,
     pub duel_food_horizon: u16,
+    pub duel_chain_weight: f64,
+    pub duel_chain_capture: f64,
+    pub duel_chain_horizon: u16,
+    pub duel_chain_limit: u16,
+    pub duel_chain_budget_ms: u32,
     pub duel_hold_depth: u32,
     pub duel_hold_budget_ms: u32,
     pub trio_setup: f64,
@@ -255,6 +260,11 @@ impl Default for ControlSettings {
             duel_space_weight: 0.0,
             duel_food_weight: 0.0,
             duel_food_horizon: 8,
+            duel_chain_weight: 0.0,
+            duel_chain_capture: 0.0,
+            duel_chain_horizon: 8,
+            duel_chain_limit: 4,
+            duel_chain_budget_ms: 3,
             duel_hold_depth: 5,
             duel_hold_budget_ms: 12,
             trio_setup: 0.0,
@@ -270,6 +280,8 @@ pub struct SafetySettings {
     pub max_distance: u32,
     /// Предельная глубина проверки на принудительную гибель в дуэли. Ноль выключает её.
     pub duel_depth: u32,
+    pub duel_extend_depth: u32,
+    pub duel_extend_budget_ms: u32,
     pub duel_fallback_depth: u32,
     pub duel_win_depth: u32,
     pub duel_win_budget_ms: u32,
@@ -286,6 +298,8 @@ impl Default for SafetySettings {
             two_turn: true,
             max_distance: 3,
             duel_depth: 0,
+            duel_extend_depth: 0,
+            duel_extend_budget_ms: 10,
             duel_fallback_depth: 0,
             duel_win_depth: 0,
             duel_win_budget_ms: 10,
@@ -527,6 +541,21 @@ impl Settings {
             0.0,
             12.0,
         )?;
+        if self.safety.duel_extend_depth != 0
+            && (self.safety.duel_depth == 0
+                || self.safety.duel_extend_depth <= self.safety.duel_depth
+                || self.safety.duel_extend_depth > 18)
+        {
+            return Err(
+                "safety.duel_extend_depth требует включённой защиты и глубины больше duel_depth, до 18 включительно".into(),
+            );
+        }
+        range(
+            "safety.duel_extend_budget_ms",
+            self.safety.duel_extend_budget_ms.into(),
+            1.0,
+            100.0,
+        )?;
         range(
             "safety.duel_win_depth",
             f64::from(self.safety.duel_win_depth),
@@ -676,6 +705,11 @@ impl Settings {
                 self.control.duel_reserve_weight,
             ),
             ("control.duel_food_weight", self.control.duel_food_weight),
+            ("control.duel_chain_weight", self.control.duel_chain_weight),
+            (
+                "control.duel_chain_capture",
+                self.control.duel_chain_capture,
+            ),
             ("control.trio_setup", self.control.trio_setup),
         ] {
             range(name, value, 0.0, 1000.0)?;
@@ -707,6 +741,21 @@ impl Settings {
         range(
             "control.duel_food_horizon",
             self.control.duel_food_horizon.into(),
+            1.0,
+            100.0,
+        )?;
+        for (name, value) in [
+            (
+                "control.duel_chain_horizon",
+                self.control.duel_chain_horizon,
+            ),
+            ("control.duel_chain_limit", self.control.duel_chain_limit),
+        ] {
+            range(name, value.into(), 2.0, 12.0)?;
+        }
+        range(
+            "control.duel_chain_budget_ms",
+            self.control.duel_chain_budget_ms.into(),
             1.0,
             100.0,
         )?;

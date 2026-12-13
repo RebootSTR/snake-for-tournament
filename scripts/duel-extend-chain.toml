@@ -1,0 +1,11 @@
+# Обе проверки поверх стартовых настроек одной ревизией.
+[safety]
+duel_extend_depth = 13
+duel_extend_budget_ms = 10
+
+[control]
+duel_chain_weight = 16.0
+duel_chain_capture = 4.0
+duel_chain_horizon = 8
+duel_chain_limit = 4
+duel_chain_budget_ms = 3

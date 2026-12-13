@@ -175,6 +175,22 @@ mod tests {
             "safety.duel_tail_depth=13",
             "safety.duel_tail_budget_ms=0",
             "safety.duel_tail_budget_ms=501",
+            "safety.duel_extend_depth=13", // В этом тесте стартуем без основной защиты.
+            "safety.duel_depth=12\nsafety.duel_extend_depth=12",
+            "safety.duel_depth=12\nsafety.duel_extend_depth=19",
+            "safety.duel_extend_budget_ms=0",
+            "safety.duel_extend_budget_ms=101",
+            "control.duel_chain_weight=nan",
+            "control.duel_chain_weight=-1",
+            "control.duel_chain_weight=1001",
+            "control.duel_chain_capture=-1",
+            "control.duel_chain_capture=nan",
+            "control.duel_chain_horizon=1",
+            "control.duel_chain_horizon=13",
+            "control.duel_chain_limit=1",
+            "control.duel_chain_limit=13",
+            "control.duel_chain_budget_ms=0",
+            "control.duel_chain_budget_ms=101",
             "control.duel_reserve_weight=-1",
             "control.duel_reserve_weight=nan",
             "control.duel_reserve_fraction=-0.1",
@@ -331,6 +347,24 @@ mod tests {
         assert!(combined.config.settings.safety.duel_win_only_pinned);
         assert_eq!(combined.config.settings.safety.duel_tail_depth, 12);
         assert_eq!(combined.config.settings.control.duel_pin_weight, 24.0);
+        let next = concat!(
+            "[safety]\nduel_depth=12\nduel_extend_depth=14\nduel_extend_budget_ms=6\n",
+            "[control]\nduel_chain_weight=5.5\nduel_chain_capture=2.5\nduel_chain_horizon=7\n",
+            "duel_chain_limit=3\nduel_chain_budget_ms=2"
+        );
+        assert_eq!(send("PUT", next).await.unwrap().status(), StatusCode::OK);
+        let revised = app.game("extend-chain".to_owned());
+        let tuned = &revised.config.settings;
+        assert_eq!(tuned.safety.duel_extend_depth, 14);
+        assert_eq!(tuned.safety.duel_extend_budget_ms, 6);
+        assert_eq!(tuned.control.duel_chain_weight, 5.5);
+        assert_eq!(tuned.control.duel_chain_capture, 2.5);
+        assert_eq!(tuned.control.duel_chain_horizon, 7);
+        assert_eq!(tuned.control.duel_chain_limit, 3);
+        assert_eq!(tuned.control.duel_chain_budget_ms, 2);
+        assert_eq!(tuned.safety.duel_tail_depth, 0);
+        assert_eq!(combined.config.settings.safety.duel_extend_depth, 0);
+        assert_eq!(combined.config.settings.control.duel_chain_weight, 0.0);
         assert_eq!(existing.config.settings, base);
         assert_eq!(
             app.game("intercept".to_owned()).config.settings,
@@ -339,6 +373,28 @@ mod tests {
         assert_eq!(send("DELETE", "").await.unwrap().status(), StatusCode::OK);
         assert_eq!(app.current().settings, base);
         assert_eq!(app.game("after".to_owned()).config.settings, *cfg);
+    }
+
+    #[test]
+    fn extend_and_chain_profiles_are_independent_on_the_duel_baseline() {
+        let base: Settings = toml::from_str(include_str!("../../settings.toml")).unwrap();
+        assert_eq!(base.safety.duel_extend_depth, 0);
+        assert_eq!(base.control.duel_chain_weight, 0.0);
+        assert_eq!(base.control.duel_chain_capture, 0.0);
+        let mut extended = base.clone();
+        extended.safety.duel_extend_depth = 13;
+        let mut chain = base.clone();
+        chain.control.duel_chain_weight = 16.0;
+        chain.control.duel_chain_capture = 4.0;
+        let mut both = extended.clone();
+        both.control = chain.control.clone();
+        for (profile, expected) in [
+            (include_str!("../../scripts/duel-extend.toml"), extended),
+            (include_str!("../../scripts/duel-chain.toml"), chain),
+            (include_str!("../../scripts/duel-extend-chain.toml"), both),
+        ] {
+            assert_eq!(apply_revision(&base, profile).unwrap(), expected);
+        }
     }
 
     #[test]

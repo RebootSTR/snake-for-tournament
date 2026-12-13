@@ -1,0 +1,4 @@
+# Сохранить результат на 12 шагах, затем проверить 13-й.
+[safety]
+duel_extend_depth = 13
+duel_extend_budget_ms = 10

@@ -10,7 +10,7 @@ use crate::geometry::Direction;
 use crate::grid::{self, Grid};
 use crate::tactics;
 
-fn hungry(ctx: &Context) -> bool {
+pub(super) fn hungry(ctx: &Context) -> bool {
     let distance = ctx.nearest_food_distance().unwrap_or(0);
     ctx.me.health <= i32::from(distance).saturating_add(ctx.settings.eat.health_margin)
 }
